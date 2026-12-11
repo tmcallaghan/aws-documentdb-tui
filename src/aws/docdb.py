@@ -117,6 +117,8 @@ def get_elastic_cluster_detail(session: boto3.Session, cluster_arn: str) -> dict
     return {
         "id": cluster["clusterName"],
         "arn": cluster["clusterArn"],
+        # CloudWatch identifies elastic clusters by the ID at the end of the ARN
+        "resource_id": cluster["clusterArn"].rsplit("/", 1)[-1],
         "status": cluster.get("status", "unknown").lower(),
         "endpoint": cluster.get("clusterEndpoint", ""),
         "port": 27017,

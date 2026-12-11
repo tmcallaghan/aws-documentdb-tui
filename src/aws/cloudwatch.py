@@ -115,3 +115,65 @@ def get_instance_metrics(
                     result[instance_id]["connections"] = int(metric["Values"][0])
 
     return result
+
+
+def get_elastic_volume_bytes_used(
+    session: boto3.Session, clusters: list[dict[str, Any]]
+) -> dict[str, float]:
+    """Returns cluster name -> sum of the latest VolumeBytesUsed of each shard.
+
+    Each cluster dict needs "id" (name), "resource_id" and "shards" (list of
+    {"id": ...}). Looks back 14 days because stopped elastic clusters stop
+    publishing metrics; volume size doesn't change while stopped.
+    """
+    queries = []
+    owners: dict[str, str] = {}
+    for cluster in clusters:
+        for shard in cluster["shards"]:
+            query_id = f"v{len(queries)}"
+            owners[query_id] = cluster["id"]
+            queries.append({
+                "Id": query_id,
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "AWS/DocDB-Elastic",
+                        "MetricName": "VolumeBytesUsed",
+                        "Dimensions": [
+                            {"Name": "ClusterName", "Value": cluster["id"]},
+                            {"Name": "ClusterId", "Value": cluster["resource_id"]},
+                            {"Name": "ShardId", "Value": shard["id"]},
+                        ],
+                    },
+                    "Period": 3600,
+                    "Stat": "Average",
+                },
+            })
+    if not queries:
+        return {}
+
+    client = session.client("cloudwatch")
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=14)
+    latest: dict[str, float] = {}
+    for batch_start in range(0, len(queries), 500):
+        kwargs: dict[str, Any] = {
+            "MetricDataQueries": queries[batch_start : batch_start + 500],
+            "StartTime": start,
+            "EndTime": now,
+            "ScanBy": "TimestampDescending",
+        }
+        while True:
+            response = client.get_metric_data(**kwargs)
+            for metric in response["MetricDataResults"]:
+                # newest values come first, so keep the first one seen per shard
+                if metric["Values"] and metric["Id"] not in latest:
+                    latest[metric["Id"]] = metric["Values"][0]
+            if not response.get("NextToken"):
+                break
+            kwargs["NextToken"] = response["NextToken"]
+
+    totals: dict[str, float] = {}
+    for query_id, value in latest.items():
+        name = owners[query_id]
+        totals[name] = totals.get(name, 0.0) + value
+    return totals

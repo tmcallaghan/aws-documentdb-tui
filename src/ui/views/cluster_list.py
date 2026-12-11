@@ -9,8 +9,18 @@ from textual.binding import Binding
 from textual.containers import Container
 from textual.widgets import DataTable, Static
 
-from src.aws.cloudwatch import get_volume_bytes_used
-from src.aws.docdb import list_clusters, list_elastic_clusters
+from src.aws.cloudwatch import get_elastic_volume_bytes_used, get_volume_bytes_used
+from src.aws.docdb import get_elastic_cluster_detail, list_clusters, list_elastic_clusters
+
+
+def _format_gb(bytes_used: float | None) -> str:
+    return f"{bytes_used / (1024 ** 3):,.1f}" if bytes_used is not None else "—"
+
+
+def _elastic_instance_count(detail: dict[str, Any] | None) -> str:
+    if not detail or detail["shard_instance_count"] is None:
+        return "—"
+    return str(detail["shard_count"] * detail["shard_instance_count"])
 
 
 class ClusterListView(Container):
@@ -59,23 +69,40 @@ class ClusterListView(Container):
             volume_sizes = {}
             self.notify(f"Error loading storage metrics: {e}", severity="error")
 
+        # the elastic list call has no shard info, so fetch each cluster's detail
+        elastic_details: dict[str, dict[str, Any]] = {}
+        for c in clusters:
+            if c["type"] != "elastic":
+                continue
+            try:
+                elastic_details[c["id"]] = get_elastic_cluster_detail(self.session, c["arn"])
+            except Exception as e:
+                self.notify(f"Error loading elastic cluster {c['id']}: {e}", severity="error")
+        try:
+            elastic_volumes = get_elastic_volume_bytes_used(
+                self.session, list(elastic_details.values())
+            )
+        except Exception as e:
+            elastic_volumes = {}
+            self.notify(f"Error loading elastic storage metrics: {e}", severity="error")
+
         for c in clusters:
             if c["type"] == "elastic":
+                detail = elastic_details.get(c["id"])
                 table.add_row(
                     c["id"], "Elastic", c["status"], "—",
-                    Text("—", justify="right"), Text("—", justify="right"),
+                    Text(_elastic_instance_count(detail), justify="right"),
+                    Text(_format_gb(elastic_volumes.get(c["id"])), justify="right"),
                     "—", "—",
                 )
                 continue
-            bytes_used = volume_sizes.get(c["id"])
-            storage_gb = f"{bytes_used / (1024 ** 3):.1f}" if bytes_used is not None else "—"
             table.add_row(
                 c["id"],
                 "Instance-based",
                 c["status"],
                 c["engine_version"],
                 Text(str(c["instance_count"]), justify="right"),
-                Text(storage_gb, justify="right"),
+                Text(_format_gb(volume_sizes.get(c["id"])), justify="right"),
                 c["storage_type"],
                 c["parameter_group"],
             )

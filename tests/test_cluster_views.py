@@ -11,6 +11,7 @@ from src.ui.views.elastic_cluster_detail import format_elastic_detail
 ELASTIC_DETAIL = {
     "id": "beta-elastic",
     "arn": "arn:elastic/beta",
+    "resource_id": "beta",
     "status": "active",
     "endpoint": "beta.docdb-elastic.amazonaws.com",
     "port": 27017,
@@ -53,10 +54,19 @@ def _patch_aws(monkeypatch, elastic_error: Exception | None = None):
 
     def fake_volume(session, ids):
         volume_calls.append(list(ids))
-        return {"alpha": 2 * 1024 ** 3}
+        return {"alpha": 1234.5 * 1024 ** 3}
 
     monkeypatch.setattr(cluster_list, "list_elastic_clusters", fake_elastic)
     monkeypatch.setattr(cluster_list, "get_volume_bytes_used", fake_volume)
+    monkeypatch.setattr(
+        cluster_list, "get_elastic_cluster_detail", lambda s, arn: ELASTIC_DETAIL
+    )
+
+    def fake_elastic_volume(session, clusters):
+        assert [c["id"] for c in clusters] == ["beta-elastic"]
+        return {"beta-elastic": 7022.4 * 1024 ** 3}
+
+    monkeypatch.setattr(cluster_list, "get_elastic_volume_bytes_used", fake_elastic_volume)
     monkeypatch.setattr(
         elastic_cluster_detail, "get_elastic_cluster_detail", lambda s, arn: ELASTIC_DETAIL
     )
@@ -66,7 +76,9 @@ def _patch_aws(monkeypatch, elastic_error: Exception | None = None):
         "parameter_group_status": "in-sync", "endpoint": "e", "reader_endpoint": "r",
         "port": 27017,
     })
-    monkeypatch.setattr(cluster_detail, "get_volume_bytes_used", lambda s, ids: {})
+    monkeypatch.setattr(
+        cluster_detail, "get_volume_bytes_used", lambda s, ids: {ids[0]: 1651.3 * 1024 ** 3}
+    )
     monkeypatch.setattr(cluster_detail, "list_instances", lambda s, cid: [])
     monkeypatch.setattr(cluster_detail, "get_instance_metrics", lambda s, ids: {})
     return volume_calls
@@ -86,8 +98,13 @@ def test_main_screen_lists_all_clusters_sorted_by_name(monkeypatch):
             rows = _row_values(app.screen.query_one("#cluster-table", DataTable))
             assert [r[0] for r in rows] == ["alpha", "beta-elastic", "Zeta"]
             assert [r[1] for r in rows] == ["Instance-based", "Elastic", "Instance-based"]
-            assert rows[0][5] == "2.0"
+            assert rows[0][5] == "1,234.5"
             assert rows[1][2] == "active"
+            # elastic: 2 shards * 2 instances per shard, summed shard volume
+            assert rows[1][4] == "4"
+            assert rows[1][5] == "7,022.4"
+            errors = [n.message for n in app._notifications if n.severity == "error"]
+            assert errors == []
 
     asyncio.run(run())
     # elastic clusters are not part of the VolumeBytesUsed query
@@ -117,6 +134,8 @@ def test_selecting_elastic_cluster_opens_elastic_detail(monkeypatch):
             await pilot.pause()
             assert isinstance(app.screen, ClusterDetailScreen)
             assert app.screen.cluster_id == "alpha"
+            info = str(app.screen.query_one("#cluster-info", Static).content)
+            assert "Storage (GB):     1,651.3 GB" in info
 
     asyncio.run(run())
 
@@ -130,6 +149,26 @@ def test_elastic_error_still_shows_instance_clusters(monkeypatch):
             await pilot.pause()
             rows = _row_values(app.screen.query_one("#cluster-table", DataTable))
             assert [r[0] for r in rows] == ["alpha", "Zeta"]
+
+    asyncio.run(run())
+
+
+def test_elastic_detail_failure_shows_dashes(monkeypatch):
+    _patch_aws(monkeypatch)
+
+    def boom(session, arn):
+        raise RuntimeError("cluster is being deleted")
+
+    monkeypatch.setattr(cluster_list, "get_elastic_cluster_detail", boom)
+    monkeypatch.setattr(cluster_list, "get_elastic_volume_bytes_used", lambda s, c: {})
+
+    async def run() -> None:
+        app = DocDBApp(session=None)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            rows = _row_values(app.screen.query_one("#cluster-table", DataTable))
+            assert [r[0] for r in rows] == ["alpha", "beta-elastic", "Zeta"]
+            assert rows[1][4:6] == ["—", "—"]
 
     asyncio.run(run())
 

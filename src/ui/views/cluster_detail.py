@@ -61,7 +61,7 @@ class ClusterDetailView(Container):
             detail = get_cluster_detail(self.session, self.cluster_id)
             volume = get_volume_bytes_used(self.session, [self.cluster_id])
             bytes_used = volume.get(self.cluster_id)
-            storage_gb = f"{bytes_used / (1024 ** 3):.1f} GB" if bytes_used is not None else "—"
+            storage_gb = f"{bytes_used / (1024 ** 3):,.1f} GB" if bytes_used is not None else "—"
 
             lines = [
                 f"  Cluster:          {detail['id']}",

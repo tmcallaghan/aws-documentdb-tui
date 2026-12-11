@@ -90,6 +90,7 @@ def test_get_elastic_cluster_detail():
         }}, {"clusterArn": ARN})
         detail = get_elastic_cluster_detail(FakeSession({"docdb-elastic": client}), ARN)
     assert detail["id"] == "e1"
+    assert detail["resource_id"] == "abc"
     assert detail["status"] == "active"
     assert {s["status"] for s in detail["shards"]} == {"active"}
     assert detail["shard_count"] == 2
