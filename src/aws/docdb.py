@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from typing import Any
+import re
+from datetime import datetime
+from typing import Any, Optional
 
 import boto3
 
@@ -37,8 +39,15 @@ def get_cluster_detail(session: boto3.Session, cluster_id: str) -> dict[str, Any
             param_group_status = statuses
             break
 
+    # only present on clusters configured for serverless instances
+    scaling = cluster.get("ServerlessV2ScalingConfiguration", {})
     return {
         "id": cluster["DBClusterIdentifier"],
+        "arn": cluster.get("DBClusterArn", ""),
+        "backup_retention": cluster.get("BackupRetentionPeriod"),
+        "create_time": cluster.get("ClusterCreateTime"),
+        "serverless_min_dcu": scaling.get("MinCapacity"),
+        "serverless_max_dcu": scaling.get("MaxCapacity"),
         "status": cluster.get("Status", "unknown"),
         "engine_version": cluster.get("EngineVersion", ""),
         "instance_count": len(cluster.get("DBClusterMembers", [])),
@@ -99,6 +108,17 @@ def list_elastic_clusters(session: boto3.Session) -> list[dict[str, Any]]:
     return clusters
 
 
+def _parse_iso_time(value: str) -> Optional[datetime]:
+    """Parse the ISO 8601 strings the elastic API uses, e.g. "2026-12-02T17:57:27.277Z"."""
+    value = value.replace("Z", "+00:00")
+    # Python 3.9's fromisoformat only accepts 3 or 6 fractional digits
+    value = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), value)
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
 def get_elastic_cluster_detail(session: boto3.Session, cluster_arn: str) -> dict[str, Any]:
     """Return configuration and shard details for one elastic cluster."""
     client = session.client("docdb-elastic")
@@ -133,6 +153,33 @@ def get_elastic_cluster_detail(session: boto3.Session, cluster_arn: str) -> dict
         "kms_key_id": cluster.get("kmsKeyId", ""),
         "subnet_ids": cluster.get("subnetIds", []),
         "security_group_ids": cluster.get("vpcSecurityGroupIds", []),
-        "create_time": cluster.get("createTime", ""),
+        "create_time": _parse_iso_time(cluster.get("createTime", "")),
         "shards": shards,
     }
+
+
+def get_cluster_status(session: boto3.Session, cluster: dict[str, Any]) -> str:
+    """Fetch the current status of a cluster ({"type", "id", "arn"}) from AWS."""
+    if cluster["type"] == "elastic":
+        client = session.client("docdb-elastic")
+        response = client.get_cluster(clusterArn=cluster["arn"])
+        return response["cluster"].get("status", "unknown").lower()
+    client = session.client("docdb")
+    response = client.describe_db_clusters(DBClusterIdentifier=cluster["id"])
+    return response["DBClusters"][0].get("Status", "unknown")
+
+
+def start_cluster(session: boto3.Session, cluster: dict[str, Any]) -> None:
+    """Start a stopped cluster."""
+    if cluster["type"] == "elastic":
+        session.client("docdb-elastic").start_cluster(clusterArn=cluster["arn"])
+    else:
+        session.client("docdb").start_db_cluster(DBClusterIdentifier=cluster["id"])
+
+
+def stop_cluster(session: boto3.Session, cluster: dict[str, Any]) -> None:
+    """Stop a running cluster."""
+    if cluster["type"] == "elastic":
+        session.client("docdb-elastic").stop_cluster(clusterArn=cluster["arn"])
+    else:
+        session.client("docdb").stop_db_cluster(DBClusterIdentifier=cluster["id"])

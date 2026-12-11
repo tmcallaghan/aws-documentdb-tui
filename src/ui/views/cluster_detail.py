@@ -9,6 +9,22 @@ from textual.widgets import DataTable, Static
 
 from src.aws.cloudwatch import get_instance_metrics, get_volume_bytes_used
 from src.aws.docdb import get_cluster_detail, list_instances
+from src.ui.cluster_actions import toggle_cluster_state
+from src.ui.status import label_rows, status_text
+from src.utils import format_datetime, format_gb, format_number
+
+
+def _days(value: int | None) -> str:
+    return "—" if value is None else f"{value} day(s)"
+
+
+def _dcu_utilization(metrics: dict[str, float]) -> str:
+    """Serverless capacity and utilization as "DCUs/percent"; "—" if not serverless."""
+    dcu = metrics.get("serverless_dcu")
+    util = metrics.get("dcu_utilization")
+    if dcu is None and util is None:
+        return "—"
+    return f"{format_number(dcu)}/{format_number(util)}"
 
 
 class ClusterDetailView(Container):
@@ -18,7 +34,7 @@ class ClusterDetailView(Container):
     }
     #cluster-info {
         height: auto;
-        max-height: 14;
+        max-height: 16;
     }
     #instance-section-title {
         height: auto;
@@ -33,6 +49,7 @@ class ClusterDetailView(Container):
     BINDINGS = [
         Binding("escape", "go_back", "Back"),
         Binding("r", "refresh", "Refresh"),
+        Binding("s", "toggle_state", "Start/Stop"),
     ]
 
     def __init__(self, session: boto3.Session, cluster_id: str) -> None:
@@ -48,10 +65,13 @@ class ClusterDetailView(Container):
     def on_mount(self) -> None:
         table = self.query_one("#instance-table", DataTable)
         table.add_columns(
-            "Instance", "Status", "Role", "Region & AZ",
-            "Instance Class", "CPU %", "Connections",
+            "Instance", "Status", "Role", "Region & AZ", "Instance Class",
+            "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
+            "DCU/Util %",
         )
         table.cursor_type = "row"
+        # let the yellow status color show on the highlighted row
+        table.cursor_foreground_priority = "renderable"
         self._load_data()
 
     def _load_data(self) -> None:
@@ -61,20 +81,30 @@ class ClusterDetailView(Container):
             detail = get_cluster_detail(self.session, self.cluster_id)
             volume = get_volume_bytes_used(self.session, [self.cluster_id])
             bytes_used = volume.get(self.cluster_id)
-            storage_gb = f"{bytes_used / (1024 ** 3):,.1f} GB" if bytes_used is not None else "—"
+            storage_gb = "—" if bytes_used is None else f"{format_gb(bytes_used)} GB"
 
-            lines = [
-                f"  Cluster:          {detail['id']}",
-                f"  Status:           {detail['status']}",
-                f"  Engine:           {detail['engine_version']}",
-                f"  Storage Type:     {detail['storage_type']}",
-                f"  Storage (GB):     {storage_gb}",
-                f"  Instances:        {detail['instance_count']}",
-                f"  Parameter Group:  {detail['parameter_group']} ({detail['parameter_group_status']})",
-                f"  Endpoint:         {detail['endpoint']}:{detail['port']}",
-                f"  Reader Endpoint:  {detail['reader_endpoint']}:{detail['port']}",
+            pg = f"{detail['parameter_group']} ({detail['parameter_group_status']})"
+            rows = [
+                ("Cluster", detail["id"]),
+                ("Type", "Instance-based"),
+                ("Status", status_text(detail["status"])),
+                ("Engine", detail["engine_version"]),
+                ("Storage Type", detail["storage_type"]),
+                ("Storage (GB)", storage_gb),
+                ("Instances", str(detail["instance_count"])),
+                ("Parameter Group", pg),
+                ("Endpoint", f"{detail['endpoint']}:{detail['port']}"),
+                ("Reader Endpoint", f"{detail['reader_endpoint']}:{detail['port']}"),
+                ("ARN", detail["arn"] or "—"),
+                ("Backup Retention", _days(detail["backup_retention"])),
+                ("Created", format_datetime(detail["create_time"])),
             ]
-            info_panel.update("\n".join(lines))
+            if detail["serverless_max_dcu"] is not None:
+                rows.append((
+                    "Serverless DCU",
+                    f"min {detail['serverless_min_dcu']:g} / max {detail['serverless_max_dcu']:g}",
+                ))
+            info_panel.update(label_rows(rows))
         except Exception as e:
             info_panel.update(f"  Error loading cluster: {e}")
 
@@ -89,24 +119,28 @@ class ClusterDetailView(Container):
             metrics = get_instance_metrics(self.session, instance_ids)
 
             for inst in instances:
-                inst_metrics = metrics.get(inst["id"], {})
-                cpu = inst_metrics.get("cpu_percent")
-                cpu_str = f"{cpu:.1f}" if cpu is not None else "—"
-                conns = inst_metrics.get("connections")
-                conns_str = str(conns) if conns is not None else "—"
+                m = metrics.get(inst["id"], {})
                 region_az = f"{inst['region']}/{inst['az']}" if inst["region"] else inst["az"]
 
                 table.add_row(
                     inst["id"],
-                    inst["status"],
+                    status_text(inst["status"]),
                     inst["role"],
                     region_az,
                     inst["instance_class"],
-                    Text(cpu_str, justify="right"),
-                    Text(conns_str, justify="right"),
+                    Text(format_number(m.get("cpu_percent")), justify="right"),
+                    Text(format_number(m.get("connections"), 0), justify="right"),
+                    Text(format_number(m.get("replica_lag_ms"), 0), justify="right"),
+                    Text(format_number(m.get("read_iops")), justify="right"),
+                    Text(format_number(m.get("write_iops")), justify="right"),
+                    Text(_dcu_utilization(m), justify="right"),
                 )
         except Exception as e:
             self.notify(f"Error loading instances: {e}", severity="error")
+
+    def action_toggle_state(self) -> None:
+        cluster = {"type": "instance-based", "id": self.cluster_id}
+        toggle_cluster_state(self.app, self.session, cluster, self._load_data)
 
     def action_refresh(self) -> None:
         self._load_data()

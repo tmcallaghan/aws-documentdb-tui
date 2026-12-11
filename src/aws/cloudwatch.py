@@ -50,71 +50,108 @@ def get_volume_bytes_used(session: boto3.Session, cluster_ids: list[str]) -> dic
     return result
 
 
+# metric name -> key in the per-instance result
+INSTANCE_METRICS = {
+    "CPUUtilization": "cpu_percent",
+    "DatabaseConnections": "connections",
+    "DBInstanceReplicaLag": "replica_lag_ms",
+    "ReadIOPS": "read_iops",
+    "WriteIOPS": "write_iops",
+    "ServerlessDatabaseCapacity": "serverless_dcu",
+    "DCUUtilization": "dcu_utilization",
+}
+
+
 def get_instance_metrics(
     session: boto3.Session, instance_ids: list[str]
 ) -> dict[str, dict[str, Any]]:
-    """Returns a mapping of instance_id -> {cpu_percent, connections}."""
+    """Returns instance_id -> latest value (last hour) for each INSTANCE_METRICS key.
+
+    Missing values are omitted (e.g. replica lag on the writer, DCUs on
+    provisioned instances); "connections" is an int.
+    """
     if not instance_ids:
         return {}
 
-    client = session.client("cloudwatch")
-    now = datetime.now(timezone.utc)
-    start = now - timedelta(hours=1)
-
     queries = []
+    targets: dict[str, tuple[str, str]] = {}  # query id -> (instance id, result key)
     for i, instance_id in enumerate(instance_ids):
-        queries.append({
-            "Id": f"cpu{i}",
-            "MetricStat": {
-                "Metric": {
-                    "Namespace": "AWS/DocDB",
-                    "MetricName": "CPUUtilization",
-                    "Dimensions": [
-                        {"Name": "DBInstanceIdentifier", "Value": instance_id},
-                    ],
+        for j, (metric, key) in enumerate(INSTANCE_METRICS.items()):
+            query_id = f"m{i}_{j}"
+            targets[query_id] = (instance_id, key)
+            queries.append({
+                "Id": query_id,
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "AWS/DocDB",
+                        "MetricName": metric,
+                        "Dimensions": [
+                            {"Name": "DBInstanceIdentifier", "Value": instance_id},
+                        ],
+                    },
+                    "Period": 300,
+                    "Stat": "Average",
                 },
-                "Period": 300,
-                "Stat": "Average",
-            },
-        })
-        queries.append({
-            "Id": f"conn{i}",
-            "MetricStat": {
-                "Metric": {
-                    "Namespace": "AWS/DocDB",
-                    "MetricName": "DatabaseConnections",
-                    "Dimensions": [
-                        {"Name": "DBInstanceIdentifier", "Value": instance_id},
-                    ],
-                },
-                "Period": 300,
-                "Stat": "Average",
-            },
-        })
+            })
 
+    now = datetime.now(timezone.utc)
+    latest = _latest_values(
+        session.client("cloudwatch"), queries, now - timedelta(hours=1), now
+    )
     result: dict[str, dict[str, Any]] = {iid: {} for iid in instance_ids}
-
-    for batch_start in range(0, len(queries), 500):
-        batch = queries[batch_start : batch_start + 500]
-        response = client.get_metric_data(
-            MetricDataQueries=batch,
-            StartTime=start,
-            EndTime=now,
-        )
-        for metric in response["MetricDataResults"]:
-            metric_id = metric["Id"]
-            if metric_id.startswith("cpu"):
-                idx = int(metric_id[3:])
-                instance_id = instance_ids[idx]
-                if metric["Values"]:
-                    result[instance_id]["cpu_percent"] = metric["Values"][0]
-            elif metric_id.startswith("conn"):
-                idx = int(metric_id[4:])
-                instance_id = instance_ids[idx]
-                if metric["Values"]:
-                    result[instance_id]["connections"] = int(metric["Values"][0])
-
+    for query_id, value in latest.items():
+        instance_id, key = targets[query_id]
+        result[instance_id][key] = int(value) if key == "connections" else value
     return result
+
+def _latest_values(
+    client: Any, queries: list[dict[str, Any]], start: datetime, end: datetime
+) -> dict[str, float]:
+    """Run GetMetricData (batched, paginated) and return query id -> newest value."""
+    latest: dict[str, float] = {}
+    for batch_start in range(0, len(queries), 500):
+        kwargs: dict[str, Any] = {
+            "MetricDataQueries": queries[batch_start : batch_start + 500],
+            "StartTime": start,
+            "EndTime": end,
+            "ScanBy": "TimestampDescending",
+        }
+        while True:
+            response = client.get_metric_data(**kwargs)
+            for metric in response["MetricDataResults"]:
+                # newest values come first, so keep the first one seen per query
+                if metric["Values"] and metric["Id"] not in latest:
+                    latest[metric["Id"]] = metric["Values"][0]
+            if not response.get("NextToken"):
+                break
+            kwargs["NextToken"] = response["NextToken"]
+    return latest
+
+
+def _shard_query(
+    query_id: str, cluster: dict[str, Any], shard_id: str, metric: str, period: int
+) -> dict[str, Any]:
+    return {
+        "Id": query_id,
+        "MetricStat": {
+            "Metric": {
+                "Namespace": "AWS/DocDB-Elastic",
+                "MetricName": metric,
+                "Dimensions": [
+                    {"Name": "ClusterName", "Value": cluster["id"]},
+                    {"Name": "ClusterId", "Value": cluster["resource_id"]},
+                    {"Name": "ShardId", "Value": shard_id},
+                ],
+            },
+            "Period": period,
+            "Stat": "Average",
+        },
+    }
+
+
+# stopped elastic clusters stop publishing metrics; volume size doesn't change
+# while stopped, so look back far enough to find the last value
+VOLUME_LOOKBACK = timedelta(days=14)
 
 
 def get_elastic_volume_bytes_used(
@@ -123,8 +160,7 @@ def get_elastic_volume_bytes_used(
     """Returns cluster name -> sum of the latest VolumeBytesUsed of each shard.
 
     Each cluster dict needs "id" (name), "resource_id" and "shards" (list of
-    {"id": ...}). Looks back 14 days because stopped elastic clusters stop
-    publishing metrics; volume size doesn't change while stopped.
+    {"id": ...}).
     """
     queries = []
     owners: dict[str, str] = {}
@@ -132,48 +168,58 @@ def get_elastic_volume_bytes_used(
         for shard in cluster["shards"]:
             query_id = f"v{len(queries)}"
             owners[query_id] = cluster["id"]
-            queries.append({
-                "Id": query_id,
-                "MetricStat": {
-                    "Metric": {
-                        "Namespace": "AWS/DocDB-Elastic",
-                        "MetricName": "VolumeBytesUsed",
-                        "Dimensions": [
-                            {"Name": "ClusterName", "Value": cluster["id"]},
-                            {"Name": "ClusterId", "Value": cluster["resource_id"]},
-                            {"Name": "ShardId", "Value": shard["id"]},
-                        ],
-                    },
-                    "Period": 3600,
-                    "Stat": "Average",
-                },
-            })
+            queries.append(_shard_query(query_id, cluster, shard["id"], "VolumeBytesUsed", 3600))
     if not queries:
         return {}
 
-    client = session.client("cloudwatch")
     now = datetime.now(timezone.utc)
-    start = now - timedelta(days=14)
-    latest: dict[str, float] = {}
-    for batch_start in range(0, len(queries), 500):
-        kwargs: dict[str, Any] = {
-            "MetricDataQueries": queries[batch_start : batch_start + 500],
-            "StartTime": start,
-            "EndTime": now,
-            "ScanBy": "TimestampDescending",
-        }
-        while True:
-            response = client.get_metric_data(**kwargs)
-            for metric in response["MetricDataResults"]:
-                # newest values come first, so keep the first one seen per shard
-                if metric["Values"] and metric["Id"] not in latest:
-                    latest[metric["Id"]] = metric["Values"][0]
-            if not response.get("NextToken"):
-                break
-            kwargs["NextToken"] = response["NextToken"]
-
+    latest = _latest_values(session.client("cloudwatch"), queries, now - VOLUME_LOOKBACK, now)
     totals: dict[str, float] = {}
     for query_id, value in latest.items():
         name = owners[query_id]
         totals[name] = totals.get(name, 0.0) + value
     return totals
+
+
+# metric name -> key in the per-shard result
+SHARD_ACTIVITY_METRICS = {
+    "PrimaryInstanceCPUUtilization": "primary_cpu",
+    "ReplicaInstanceCPUUtilization": "replica_cpu",
+    "DBInstanceReplicaLag": "replica_lag_ms",
+}
+
+
+def get_elastic_shard_metrics(
+    session: boto3.Session, cluster: dict[str, Any]
+) -> dict[str, dict[str, float]]:
+    """Returns shard id -> {volume_bytes, primary_cpu, replica_cpu, replica_lag_ms}.
+
+    CPU and replica lag use the last hour, so they are absent for stopped
+    clusters; volume uses the 14-day lookback. Missing values are omitted.
+    """
+    shard_ids = [shard["id"] for shard in cluster["shards"]]
+    if not shard_ids:
+        return {}
+
+    volume_queries = []
+    activity_queries = []
+    targets: dict[str, tuple[str, str]] = {}  # query id -> (shard id, result key)
+    for i, shard_id in enumerate(shard_ids):
+        query_id = f"vol{i}"
+        targets[query_id] = (shard_id, "volume_bytes")
+        volume_queries.append(_shard_query(query_id, cluster, shard_id, "VolumeBytesUsed", 3600))
+        for j, (metric, key) in enumerate(SHARD_ACTIVITY_METRICS.items()):
+            query_id = f"act{i}_{j}"
+            targets[query_id] = (shard_id, key)
+            activity_queries.append(_shard_query(query_id, cluster, shard_id, metric, 300))
+
+    client = session.client("cloudwatch")
+    now = datetime.now(timezone.utc)
+    latest = _latest_values(client, volume_queries, now - VOLUME_LOOKBACK, now)
+    latest.update(_latest_values(client, activity_queries, now - timedelta(hours=1), now))
+
+    result: dict[str, dict[str, float]] = {shard_id: {} for shard_id in shard_ids}
+    for query_id, value in latest.items():
+        shard_id, key = targets[query_id]
+        result[shard_id][key] = value
+    return result

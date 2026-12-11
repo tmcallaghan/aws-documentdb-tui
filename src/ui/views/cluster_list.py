@@ -11,10 +11,9 @@ from textual.widgets import DataTable, Static
 
 from src.aws.cloudwatch import get_elastic_volume_bytes_used, get_volume_bytes_used
 from src.aws.docdb import get_elastic_cluster_detail, list_clusters, list_elastic_clusters
-
-
-def _format_gb(bytes_used: float | None) -> str:
-    return f"{bytes_used / (1024 ** 3):,.1f}" if bytes_used is not None else "—"
+from src.ui.cluster_actions import toggle_cluster_state
+from src.ui.status import status_text
+from src.utils import format_gb
 
 
 def _elastic_instance_count(detail: dict[str, Any] | None) -> str:
@@ -26,6 +25,7 @@ def _elastic_instance_count(detail: dict[str, Any] | None) -> str:
 class ClusterListView(Container):
     BINDINGS = [
         Binding("r", "refresh", "Refresh"),
+        Binding("s", "toggle_state", "Start/Stop"),
         Binding("enter", "select_cluster", "Open", show=False),
     ]
 
@@ -45,10 +45,13 @@ class ClusterListView(Container):
             "Storage (GB)", "Storage Type", "Parameter Group",
         )
         table.cursor_type = "row"
+        # let the yellow status color show on the highlighted row
+        table.cursor_foreground_priority = "renderable"
         self._load_data()
 
     def _load_data(self) -> None:
         table = self.query_one("#cluster-table", DataTable)
+        cursor_row = table.cursor_row
         table.clear()
         clusters: list[dict[str, Any]] = []
         try:
@@ -90,22 +93,24 @@ class ClusterListView(Container):
             if c["type"] == "elastic":
                 detail = elastic_details.get(c["id"])
                 table.add_row(
-                    c["id"], "Elastic", c["status"], "—",
+                    c["id"], "Elastic", status_text(c["status"]), "—",
                     Text(_elastic_instance_count(detail), justify="right"),
-                    Text(_format_gb(elastic_volumes.get(c["id"])), justify="right"),
+                    Text(format_gb(elastic_volumes.get(c["id"])), justify="right"),
                     "—", "—",
                 )
                 continue
             table.add_row(
                 c["id"],
                 "Instance-based",
-                c["status"],
+                status_text(c["status"]),
                 c["engine_version"],
                 Text(str(c["instance_count"]), justify="right"),
-                Text(_format_gb(volume_sizes.get(c["id"])), justify="right"),
+                Text(format_gb(volume_sizes.get(c["id"])), justify="right"),
                 c["storage_type"],
                 c["parameter_group"],
             )
+        if table.row_count:
+            table.move_cursor(row=min(cursor_row, table.row_count - 1))
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         self._open_cluster(event.cursor_row)
@@ -123,6 +128,12 @@ class ClusterListView(Container):
             else:
                 screen = ClusterDetailScreen(self.session, cluster["id"])
             self.app.push_screen(screen)
+
+    def action_toggle_state(self) -> None:
+        table = self.query_one("#cluster-table", DataTable)
+        if 0 <= table.cursor_row < len(self._clusters):
+            cluster = self._clusters[table.cursor_row]
+            toggle_cluster_state(self.app, self.session, cluster, self._load_data)
 
     def action_refresh(self) -> None:
         self._load_data()

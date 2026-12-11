@@ -3,24 +3,27 @@ from __future__ import annotations
 from typing import Any
 
 import boto3
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container
 from textual.widgets import DataTable, Static
 
+from src.aws.cloudwatch import get_elastic_shard_metrics
 from src.aws.docdb import get_elastic_cluster_detail
+from src.ui.cluster_actions import toggle_cluster_state
+from src.ui.status import label_rows, status_text
+from src.utils import format_datetime, format_gb, format_number
 
 
 def _or_dash(value: Any) -> str:
-    if value is None or value == "" or value == []:
+    if value is None or value == "":
         return "—"
-    if isinstance(value, list):
-        return ", ".join(str(v) for v in value)
     return str(value)
 
 
-def format_elastic_detail(detail: dict[str, Any]) -> str:
-    """Render elastic cluster details as aligned label/value lines."""
+def format_elastic_detail(detail: dict[str, Any]) -> Text:
+    """Render elastic cluster details as sorted, aligned label/value lines."""
     backup_retention = detail["backup_retention"]
     if backup_retention is not None:
         backup_retention = f"{backup_retention} day(s)"
@@ -30,23 +33,19 @@ def format_elastic_detail(detail: dict[str, Any]) -> str:
     rows = [
         ("Cluster", detail["id"]),
         ("Type", "Elastic"),
-        ("Status", detail["status"]),
+        ("Status", status_text(detail["status"])),
         ("Endpoint", endpoint),
         ("Shards", detail["shard_count"]),
         ("Shard Capacity", f"{detail['shard_capacity']} vCPU"),
         ("Instances/Shard", detail["shard_instance_count"]),
-        ("Admin User", detail["admin_user"]),
-        ("Auth Type", detail["auth_type"]),
         ("Backup Retention", backup_retention),
-        ("Backup Window", detail["backup_window"]),
-        ("Maintenance", detail["maintenance_window"]),
-        ("KMS Key", detail["kms_key_id"]),
-        ("Subnets", detail["subnet_ids"]),
-        ("Security Groups", detail["security_group_ids"]),
-        ("Created", detail["create_time"]),
+        ("Created", format_datetime(detail["create_time"])),
         ("ARN", detail["arn"]),
     ]
-    return "\n".join(f"  {label + ':':<18}{_or_dash(value)}" for label, value in rows)
+    return label_rows([
+        (label, value if isinstance(value, Text) else _or_dash(value))
+        for label, value in rows
+    ])
 
 
 class ElasticClusterDetailView(Container):
@@ -56,7 +55,7 @@ class ElasticClusterDetailView(Container):
     }
     #elastic-cluster-info {
         height: auto;
-        max-height: 19;
+        max-height: 14;
     }
     #shard-section-title {
         height: auto;
@@ -71,12 +70,15 @@ class ElasticClusterDetailView(Container):
     BINDINGS = [
         Binding("escape", "go_back", "Back"),
         Binding("r", "refresh", "Refresh"),
+        Binding("s", "toggle_state", "Start/Stop"),
     ]
 
     def __init__(self, session: boto3.Session, cluster_arn: str) -> None:
         super().__init__()
         self.session = session
         self.cluster_arn = cluster_arn
+        # replaced by the cluster name once details load
+        self.cluster_name = cluster_arn.rsplit("/", 1)[-1]
 
     def compose(self) -> ComposeResult:
         yield Static(id="elastic-cluster-info")
@@ -85,8 +87,13 @@ class ElasticClusterDetailView(Container):
 
     def on_mount(self) -> None:
         table = self.query_one("#shard-table", DataTable)
-        table.add_columns("Shard ID", "Status", "Created")
+        table.add_columns(
+            "Shard ID", "Status", "Storage (GB)", "Primary CPU %", "Replica CPU %",
+            "Replica Lag (ms)",
+        )
         table.cursor_type = "row"
+        # let the yellow status color show on the highlighted row
+        table.cursor_foreground_priority = "renderable"
         self._load_data()
 
     def _load_data(self) -> None:
@@ -98,9 +105,27 @@ class ElasticClusterDetailView(Container):
         except Exception as e:
             info_panel.update(f"  Error loading elastic cluster: {e}")
             return
+        self.cluster_name = detail["id"]
         info_panel.update(format_elastic_detail(detail))
+        try:
+            metrics = get_elastic_shard_metrics(self.session, detail)
+        except Exception as e:
+            metrics = {}
+            self.notify(f"Error loading shard metrics: {e}", severity="error")
         for shard in detail["shards"]:
-            table.add_row(shard["id"], shard["status"], _or_dash(shard["create_time"]))
+            m = metrics.get(shard["id"], {})
+            table.add_row(
+                shard["id"],
+                status_text(shard["status"]),
+                Text(format_gb(m.get("volume_bytes")), justify="right"),
+                Text(format_number(m.get("primary_cpu")), justify="right"),
+                Text(format_number(m.get("replica_cpu")), justify="right"),
+                Text(format_number(m.get("replica_lag_ms"), 0), justify="right"),
+            )
+
+    def action_toggle_state(self) -> None:
+        cluster = {"type": "elastic", "id": self.cluster_name, "arn": self.cluster_arn}
+        toggle_cluster_state(self.app, self.session, cluster, self._load_data)
 
     def action_refresh(self) -> None:
         self._load_data()

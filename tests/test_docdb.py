@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import boto3
 from botocore.stub import Stubber
 
-from src.aws.docdb import get_elastic_cluster_detail, list_clusters, list_elastic_clusters
+from src.aws.docdb import (
+    get_cluster_detail,
+    get_elastic_cluster_detail,
+    list_clusters,
+    list_elastic_clusters,
+)
 
 ARN = "arn:aws:docdb-elastic:us-east-1:123456789012:cluster/abc"
 
@@ -74,7 +81,7 @@ def test_get_elastic_cluster_detail():
             "clusterEndpoint": "e1.us-east-1.docdb-elastic.amazonaws.com",
             "adminUserName": "admin",
             "authType": "PLAIN_TEXT",
-            "createTime": "2026-01-01T00:00:00Z",
+            "createTime": "2026-01-01T00:00:00.277Z",
             "kmsKeyId": "AWS_OWNED_KMS_KEY",
             "preferredMaintenanceWindow": "sun:03:00-sun:03:30",
             "shardCapacity": 2,
@@ -91,9 +98,33 @@ def test_get_elastic_cluster_detail():
         detail = get_elastic_cluster_detail(FakeSession({"docdb-elastic": client}), ARN)
     assert detail["id"] == "e1"
     assert detail["resource_id"] == "abc"
+    assert detail["create_time"] == datetime(2026, 1, 1, 0, 0, 0, 277000, tzinfo=timezone.utc)
     assert detail["status"] == "active"
     assert {s["status"] for s in detail["shards"]} == {"active"}
     assert detail["shard_count"] == 2
     assert detail["backup_retention"] == 7
     assert detail["backup_window"] == ""
     assert [s["id"] for s in detail["shards"]] == ["s1", "s2"]
+
+
+def test_get_cluster_detail_includes_arn_backup_created_and_scaling():
+    client = _client("docdb")
+    created = datetime(2026, 7, 10, 15, 13, 3, tzinfo=timezone.utc)
+    arn = "arn:aws:rds:us-east-1:123456789012:cluster:prod"
+    with Stubber(client) as stub:
+        stub.add_response("describe_db_clusters", {"DBClusters": [{
+            "DBClusterIdentifier": "prod", "DBClusterArn": arn, "Status": "available",
+            "BackupRetentionPeriod": 7, "ClusterCreateTime": created,
+            "ServerlessV2ScalingConfiguration": {"MinCapacity": 0.5, "MaxCapacity": 64.0},
+        }]}, {"DBClusterIdentifier": "prod"})
+        stub.add_response("describe_db_clusters", {"DBClusters": [{
+            "DBClusterIdentifier": "prov", "Status": "available",
+        }]}, {"DBClusterIdentifier": "prov"})
+        session = FakeSession({"docdb": client})
+        detail = get_cluster_detail(session, "prod")
+        provisioned = get_cluster_detail(session, "prov")
+    assert detail["arn"] == arn
+    assert detail["backup_retention"] == 7
+    assert detail["create_time"] == created
+    assert (detail["serverless_min_dcu"], detail["serverless_max_dcu"]) == (0.5, 64.0)
+    assert (provisioned["serverless_min_dcu"], provisioned["serverless_max_dcu"]) == (None, None)
