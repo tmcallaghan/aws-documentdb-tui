@@ -227,7 +227,7 @@ def test_format_elastic_detail_colors_transitional_status():
         "starting",
     ]
     steady = format_elastic_detail(ELASTIC_DETAIL)
-    assert not [s for s in steady.spans if str(s.style) == TRANSITIONAL_STYLE]
+    assert [str(s.style) for s in steady.spans] == ["#5FD75F"]  # "active" is green
 
 
 def test_shard_metrics_error_still_lists_shards(monkeypatch):

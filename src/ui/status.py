@@ -2,17 +2,30 @@ from __future__ import annotations
 
 from rich.text import Text
 
-# statuses where a cluster, instance or shard is not in the middle of a change
-STEADY_STATUSES = {"available", "active", "stopped"}
+# elastic clusters and shards report "active" where instance-based ones report "available"
+RUNNING_STATUSES = {"available", "active"}
+STOPPED_STATUS = "stopped"
 
-# explicit hex: the named "yellow" is remapped to orange by Textual's ANSI palette;
-# #FFD700 stays yellow when downgraded to 256 or 16 colors
+# explicit hex colors: named ANSI colors are remapped by Textual's palette (e.g. "yellow"
+# renders orange). These stay green/red/yellow when downgraded to 256 or 16 colors and
+# keep at least 4.5:1 contrast on both the background and the navy row highlight.
+RUNNING_STYLE = "#5FD75F"
+STOPPED_STYLE = "#FF8787"
 TRANSITIONAL_STYLE = "#FFD700"
 
 
+def status_style(status: str) -> str:
+    """Green when running, red when stopped, yellow for anything in between."""
+    if status in RUNNING_STATUSES:
+        return RUNNING_STYLE
+    if status == STOPPED_STATUS:
+        return STOPPED_STYLE
+    return TRANSITIONAL_STYLE
+
+
 def status_text(status: str) -> Text:
-    """Status text, shown in yellow while transitioning."""
-    return Text(status, style="" if status in STEADY_STATUSES else TRANSITIONAL_STYLE)
+    """Status text colored by status_style."""
+    return Text(status, style=status_style(status))
 
 
 def join_lines(lines: list[str | Text]) -> Text:

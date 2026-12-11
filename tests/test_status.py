@@ -7,14 +7,28 @@ from rich.text import Text
 from textual.widgets import DataTable, Static
 
 from src.app import DocDBApp
-from src.ui.status import TRANSITIONAL_STYLE, join_lines, label_rows, status_text
+from src.ui.status import (
+    RUNNING_STYLE,
+    STOPPED_STYLE,
+    TRANSITIONAL_STYLE,
+    join_lines,
+    label_rows,
+    status_text,
+)
 from src.ui.views import cluster_detail, cluster_list
 from tests.test_cluster_views import _patch_aws
 
 
-@pytest.mark.parametrize("status", ["available", "active", "stopped"])
-def test_steady_status_is_plain(status):
-    assert str(status_text(status).style) == ""
+@pytest.mark.parametrize("status, style", [
+    ("available", RUNNING_STYLE),
+    ("active", RUNNING_STYLE),  # elastic clusters and shards
+    ("stopped", STOPPED_STYLE),
+])
+def test_running_is_green_and_stopped_is_red(status, style):
+    text = status_text(status)
+    assert text.plain == status
+    assert str(text.style) == style
+    assert (RUNNING_STYLE, STOPPED_STYLE) == ("#5FD75F", "#FF8787")
 
 
 @pytest.mark.parametrize("status", ["starting", "stopping", "modifying", "creating",
@@ -77,8 +91,8 @@ def test_transitional_status_yellow_on_main_and_detail_screens(monkeypatch):
             statuses = {str(table.get_row_at(i)[0]): table.get_row_at(i)[2]
                         for i in range(table.row_count)}
             assert str(statuses["Zeta"].style) == TRANSITIONAL_STYLE
-            assert str(statuses["alpha"].style) == ""
-            assert str(statuses["beta-elastic"].style) == ""  # "active"
+            assert str(statuses["alpha"].style) == RUNNING_STYLE
+            assert str(statuses["beta-elastic"].style) == RUNNING_STYLE  # "active"
 
             await pilot.press("enter")  # alpha detail, live status mocked as "stopping"
             await pilot.pause()
@@ -98,18 +112,21 @@ def _rendered_status_color(table: DataTable, row: int, word: str) -> str:
     return seg.style.color.triplet.hex.upper()
 
 
-def test_rendered_yellow_including_cursor_row_instances_and_shards(monkeypatch):
+def test_rendered_colors_including_cursor_row_instances_and_shards(monkeypatch):
     _patch_aws(monkeypatch)
     real_list = cluster_list.list_clusters
 
-    def all_starting(session):
-        return [{**c, "status": "starting"} for c in real_list(session)]
+    def mixed(session):
+        statuses = {"alpha": "starting", "Zeta": "stopped"}
+        return [{**c, "status": statuses[c["id"]]} for c in real_list(session)]
 
-    monkeypatch.setattr(cluster_list, "list_clusters", all_starting)
+    monkeypatch.setattr(cluster_list, "list_clusters", mixed)
     monkeypatch.setattr(cluster_detail, "list_instances", lambda s, cid: [
         {"id": "i-1", "status": "rebooting", "role": "Writer", "az": "a",
          "region": "r", "instance_class": "db.r6g.large"},
         {"id": "i-2", "status": "available", "role": "Reader", "az": "b",
+         "region": "r", "instance_class": "db.r6g.large"},
+        {"id": "i-3", "status": "stopped", "role": "Reader", "az": "c",
          "region": "r", "instance_class": "db.r6g.large"},
     ])
     from src.ui.views import elastic_cluster_detail
@@ -117,7 +134,8 @@ def test_rendered_yellow_including_cursor_row_instances_and_shards(monkeypatch):
     monkeypatch.setattr(elastic_cluster_detail, "get_elastic_cluster_detail", lambda s, a: {
         **ELASTIC_DETAIL,
         "shards": [{"id": "s1", "status": "starting", "create_time": "t"},
-                   {"id": "s2", "status": "active", "create_time": "t"}],
+                   {"id": "s2", "status": "active", "create_time": "t"},
+                   {"id": "s3", "status": "stopped", "create_time": "t"}],
     })
 
     async def run() -> None:
@@ -126,19 +144,28 @@ def test_rendered_yellow_including_cursor_row_instances_and_shards(monkeypatch):
             await pilot.pause()
             table = app.screen.query_one("#cluster-table", DataTable)
             assert table.cursor_row == 0  # alpha is highlighted
+            # alpha (starting, highlighted), beta-elastic (active), Zeta (stopped)
             assert _rendered_status_color(table, 0, "starting") == TRANSITIONAL_STYLE
-            assert _rendered_status_color(table, 2, "starting") == TRANSITIONAL_STYLE
+            assert _rendered_status_color(table, 1, "active") == RUNNING_STYLE
+            assert _rendered_status_color(table, 2, "stopped") == STOPPED_STYLE
+            await pilot.press("down", "down")  # colors survive the highlight too
+            await pilot.pause()
+            assert _rendered_status_color(table, 2, "stopped") == STOPPED_STYLE
+            await pilot.press("up", "up")
+            await pilot.pause()
 
             await pilot.press("enter")
             await pilot.pause()
             inst = app.screen.query_one("#instance-table", DataTable)
             assert _rendered_status_color(inst, 0, "rebooting") == TRANSITIONAL_STYLE
-            assert _rendered_status_color(inst, 1, "available") != TRANSITIONAL_STYLE
+            assert _rendered_status_color(inst, 1, "available") == RUNNING_STYLE
+            assert _rendered_status_color(inst, 2, "stopped") == STOPPED_STYLE
 
             await pilot.press("escape", "down", "enter")
             await pilot.pause()
             shards = app.screen.query_one("#shard-table", DataTable)
             assert _rendered_status_color(shards, 0, "starting") == TRANSITIONAL_STYLE
-            assert _rendered_status_color(shards, 1, "active") != TRANSITIONAL_STYLE
+            assert _rendered_status_color(shards, 1, "active") == RUNNING_STYLE
+            assert _rendered_status_color(shards, 2, "stopped") == STOPPED_STYLE
 
     asyncio.run(run())
