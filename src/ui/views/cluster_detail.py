@@ -66,7 +66,7 @@ class ClusterDetailView(Container):
             lines = [
                 f"  Cluster:          {detail['id']}",
                 f"  Status:           {detail['status']}",
-                f"  Engine Version:   {detail['engine_version']}",
+                f"  Engine:           {detail['engine_version']}",
                 f"  Storage Type:     {detail['storage_type']}",
                 f"  Storage (GB):     {storage_gb}",
                 f"  Instances:        {detail['instance_count']}",

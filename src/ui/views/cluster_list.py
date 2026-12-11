@@ -28,7 +28,7 @@ class ClusterListView(Container):
 
     def on_mount(self) -> None:
         table = self.query_one("#cluster-table", DataTable)
-        table.add_columns("Cluster ID", "Status", "Engine Version", "Instances", "Storage (GB)", "Storage Type", "Parameter Group")
+        table.add_columns("Cluster ID", "Status", "Engine", "Instances", "Storage (GB)", "Storage Type", "Parameter Group")
         table.cursor_type = "row"
         self._load_data()
 
