@@ -34,9 +34,13 @@ def cannot_change_message(name: str, status: str) -> str:
 
 
 def toggle_cluster_state(
-    app: App, session: boto3.Session, cluster: dict[str, Any], on_change: Callable[[], None]
+    app: App,
+    session: boto3.Session,
+    cluster: dict[str, Any],
+    on_change: Callable[[], None],
+    confirm: bool = True,
 ) -> None:
-    """Check live status, confirm, then start or stop the cluster."""
+    """Check live status, confirm (unless confirm=False), then start or stop the cluster."""
     name = cluster["id"]
     try:
         status = get_cluster_status(session, cluster)
@@ -61,9 +65,21 @@ def toggle_cluster_state(
             app.push_screen(MessageDialog(f"Failed to {action} cluster {name}: {e}"))
             return
         verb = "Starting" if action == "start" else "Stopping"
-        app.notify(f"{verb} cluster {name}")
+        if confirm:
+            app.notify(f"{verb} cluster {name}")
+        else:
+            app.notify(f"{verb} cluster {name} (unsafe mode, no confirmation)",
+                       severity="warning")
         on_change()
 
+    if not confirm:
+        on_answer(True)
+        return
     app.push_screen(
         ConfirmDialog(f"Are you sure you want to {action} cluster {name}?"), on_answer
     )
+
+
+def skip_confirmation(app: App, unconfirmed: bool) -> bool:
+    """True when "S" was pressed and the app is in unsafe mode."""
+    return unconfirmed and bool(getattr(app, "unsafe_mode", False))

@@ -82,12 +82,46 @@ class ElasticClusterDetailScreen(Screen):
         self.app.pop_screen()
 
 
+UNSAFE_SUBTITLE = "UNSAFE MODE: S starts/stops without confirmation"
+
+
 class DocDBApp(App):
     TITLE = "Amazon DocumentDB"
+
+    # white on dark red (about 10:1 contrast) so unsafe mode can't be missed
+    CSS = """
+    App.-unsafe Header {
+        background: #8B0000;
+        color: #FFFFFF;
+    }
+    """
+
+    # two "u" bindings so the footer shows the current state; check_action
+    # enables only the one that applies
+    BINDINGS = [
+        Binding("u", "set_unsafe_mode(True)", "Unsafe: off"),
+        Binding("u", "set_unsafe_mode(False)", "Unsafe: on"),
+    ]
 
     def __init__(self, session: boto3.Session) -> None:
         super().__init__()
         self.session = session
+        # lets "S" start/stop clusters without the yes/no confirmation; always
+        # off at launch
+        self.unsafe_mode = False
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "set_unsafe_mode":
+            return parameters[0] != self.unsafe_mode
+        return True
+
+    def action_set_unsafe_mode(self, enabled: bool) -> None:
+        self.unsafe_mode = enabled
+        self.set_class(enabled, "-unsafe")
+        self.sub_title = UNSAFE_SUBTITLE if enabled else ""
+        self.refresh_bindings()
+        self.notify("Unsafe mode on: S skips the start/stop confirmation" if enabled
+                    else "Unsafe mode off", severity="warning" if enabled else "information")
 
     def on_mount(self) -> None:
         self.register_theme(DOCDB_THEME)

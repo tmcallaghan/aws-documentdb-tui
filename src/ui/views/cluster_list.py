@@ -12,7 +12,7 @@ from textual.widgets import DataTable, Static
 from src.aws.cloudwatch import get_elastic_volume_bytes_used, get_volume_bytes_used
 from src.aws.docdb import get_elastic_cluster_detail, list_clusters, list_elastic_clusters
 from src.cost import CostEstimate, estimate_all
-from src.ui.cluster_actions import toggle_cluster_state
+from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
 from src.ui.cost_columns import cost_columns
 from src.ui.dialogs import ConfirmDialog, MessageDialog
 from src.ui.status import status_text
@@ -41,6 +41,8 @@ class ClusterListView(Container):
     BINDINGS = [
         Binding("r", "refresh", "Refresh"),
         Binding("s", "toggle_state", "Start/Stop"),
+        # "S" skips the confirmation, but only in unsafe mode (otherwise same as "s")
+        Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
         Binding("p", "estimate_costs", "Estimate cost"),
         Binding("enter", "select_cluster", "Open", show=False),
     ]
@@ -162,11 +164,14 @@ class ClusterListView(Container):
                 screen = ClusterDetailScreen(self.session, cluster["id"])
             self.app.push_screen(screen)
 
-    def action_toggle_state(self) -> None:
+    def action_toggle_state(self, unconfirmed: bool = False) -> None:
         table = self.query_one("#cluster-table", DataTable)
         if 0 <= table.cursor_row < len(self._clusters):
             cluster = self._clusters[table.cursor_row]
-            toggle_cluster_state(self.app, self.session, cluster, self._load_data)
+            toggle_cluster_state(
+                self.app, self.session, cluster, self._load_data,
+                confirm=not skip_confirmation(self.app, unconfirmed),
+            )
 
     def action_estimate_costs(self) -> None:
         if self._estimating:

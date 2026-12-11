@@ -9,7 +9,7 @@ from textual.widgets import DataTable, Static
 
 from src.aws.cloudwatch import get_instance_metrics, get_volume_bytes_used
 from src.aws.docdb import get_cluster_detail, list_instances
-from src.ui.cluster_actions import toggle_cluster_state
+from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
 from src.ui.status import label_rows, status_text
 from src.utils import format_datetime, format_gb, format_number
 
@@ -50,6 +50,8 @@ class ClusterDetailView(Container):
         Binding("escape", "go_back", "Back"),
         Binding("r", "refresh", "Refresh"),
         Binding("s", "toggle_state", "Start/Stop"),
+        # "S" skips the confirmation, but only in unsafe mode (otherwise same as "s")
+        Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
     ]
 
     def __init__(self, session: boto3.Session, cluster_id: str) -> None:
@@ -138,9 +140,12 @@ class ClusterDetailView(Container):
         except Exception as e:
             self.notify(f"Error loading instances: {e}", severity="error")
 
-    def action_toggle_state(self) -> None:
+    def action_toggle_state(self, unconfirmed: bool = False) -> None:
         cluster = {"type": "instance-based", "id": self.cluster_id}
-        toggle_cluster_state(self.app, self.session, cluster, self._load_data)
+        toggle_cluster_state(
+            self.app, self.session, cluster, self._load_data,
+            confirm=not skip_confirmation(self.app, unconfirmed),
+        )
 
     def action_refresh(self) -> None:
         self._load_data()

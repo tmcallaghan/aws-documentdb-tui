@@ -11,7 +11,7 @@ from textual.widgets import DataTable, Static
 
 from src.aws.cloudwatch import get_elastic_shard_metrics
 from src.aws.docdb import get_elastic_cluster_detail
-from src.ui.cluster_actions import toggle_cluster_state
+from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
 from src.ui.status import label_rows, status_text
 from src.utils import format_datetime, format_gb, format_number
 
@@ -71,6 +71,8 @@ class ElasticClusterDetailView(Container):
         Binding("escape", "go_back", "Back"),
         Binding("r", "refresh", "Refresh"),
         Binding("s", "toggle_state", "Start/Stop"),
+        # "S" skips the confirmation, but only in unsafe mode (otherwise same as "s")
+        Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
     ]
 
     def __init__(self, session: boto3.Session, cluster_arn: str) -> None:
@@ -123,9 +125,12 @@ class ElasticClusterDetailView(Container):
                 Text(format_number(m.get("replica_lag_ms"), 0), justify="right"),
             )
 
-    def action_toggle_state(self) -> None:
+    def action_toggle_state(self, unconfirmed: bool = False) -> None:
         cluster = {"type": "elastic", "id": self.cluster_name, "arn": self.cluster_arn}
-        toggle_cluster_state(self.app, self.session, cluster, self._load_data)
+        toggle_cluster_state(
+            self.app, self.session, cluster, self._load_data,
+            confirm=not skip_confirmation(self.app, unconfirmed),
+        )
 
     def action_refresh(self) -> None:
         self._load_data()
