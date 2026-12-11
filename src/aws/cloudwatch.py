@@ -104,11 +104,11 @@ def get_instance_metrics(
         result[instance_id][key] = int(value) if key == "connections" else value
     return result
 
-def _latest_values(
+def _metric_values(
     client: Any, queries: list[dict[str, Any]], start: datetime, end: datetime
-) -> dict[str, float]:
-    """Run GetMetricData (batched, paginated) and return query id -> newest value."""
-    latest: dict[str, float] = {}
+) -> dict[str, list[float]]:
+    """Run GetMetricData (batched, paginated); query id -> values, newest first."""
+    values: dict[str, list[float]] = {}
     for batch_start in range(0, len(queries), 500):
         kwargs: dict[str, Any] = {
             "MetricDataQueries": queries[batch_start : batch_start + 500],
@@ -119,14 +119,65 @@ def _latest_values(
         while True:
             response = client.get_metric_data(**kwargs)
             for metric in response["MetricDataResults"]:
-                # newest values come first, so keep the first one seen per query
-                if metric["Values"] and metric["Id"] not in latest:
-                    latest[metric["Id"]] = metric["Values"][0]
+                # pages continue in timestamp order, so appending keeps newest first
+                values.setdefault(metric["Id"], []).extend(metric["Values"])
             if not response.get("NextToken"):
                 break
             kwargs["NextToken"] = response["NextToken"]
-    return latest
+    return values
 
+
+def _latest_values(
+    client: Any, queries: list[dict[str, Any]], start: datetime, end: datetime
+) -> dict[str, float]:
+    """Run GetMetricData and return query id -> newest value (ids without data omitted)."""
+    return {
+        query_id: values[0]
+        for query_id, values in _metric_values(client, queries, start, end).items()
+        if values
+    }
+
+
+def get_window_averages(
+    session: boto3.Session,
+    metrics: dict[str, tuple[str, str, list[dict[str, str]]]],
+    days: int = 30,
+) -> dict[str, tuple[float, int]]:
+    """Average of every raw sample over the last `days` days.
+
+    `metrics` maps a caller key to (namespace, metric name, dimensions).
+    Returns key -> (average, sample count); keys without samples are omitted.
+    Daily Sum and SampleCount are combined, so the average weights each
+    sample equally even when some days are partial or missing.
+    """
+    queries = []
+    for i, (namespace, metric, dimensions) in enumerate(metrics.values()):
+        for stat in ("Sum", "SampleCount"):
+            queries.append({
+                "Id": f"w{i}_{stat.lower()}",
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": namespace,
+                        "MetricName": metric,
+                        "Dimensions": dimensions,
+                    },
+                    "Period": 86400,
+                    "Stat": stat,
+                },
+            })
+    if not queries:
+        return {}
+
+    now = datetime.now(timezone.utc)
+    values = _metric_values(
+        session.client("cloudwatch"), queries, now - timedelta(days=days), now
+    )
+    result: dict[str, tuple[float, int]] = {}
+    for i, key in enumerate(metrics):
+        count = int(sum(values.get(f"w{i}_samplecount", [])))
+        if count:
+            result[key] = (sum(values.get(f"w{i}_sum", [])) / count, count)
+    return result
 
 def _shard_query(
     query_id: str, cluster: dict[str, Any], shard_id: str, metric: str, period: int

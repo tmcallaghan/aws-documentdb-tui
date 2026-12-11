@@ -6,6 +6,8 @@ import boto3
 from botocore.stub import Stubber
 
 from src.aws.docdb import (
+    count_elastic_manual_snapshots,
+    list_instance_classes,
     get_cluster_detail,
     get_elastic_cluster_detail,
     list_clusters,
@@ -128,3 +130,47 @@ def test_get_cluster_detail_includes_arn_backup_created_and_scaling():
     assert detail["create_time"] == created
     assert (detail["serverless_min_dcu"], detail["serverless_max_dcu"]) == (0.5, 64.0)
     assert (provisioned["serverless_min_dcu"], provisioned["serverless_max_dcu"]) == (None, None)
+
+
+def test_list_clusters_includes_serverless_minimum():
+    client = _client("docdb")
+    with Stubber(client) as stub:
+        stub.add_response("describe_db_clusters", {"DBClusters": [
+            {"DBClusterIdentifier": "sls",
+             "ServerlessV2ScalingConfiguration": {"MinCapacity": 0.5, "MaxCapacity": 8.0}},
+            {"DBClusterIdentifier": "prov"},
+        ]}, {"Filters": [{"Name": "engine", "Values": ["docdb"]}]})
+        clusters = list_clusters(FakeSession({"docdb": client}))
+    assert [c["serverless_min_dcu"] for c in clusters] == [0.5, None]
+
+
+def test_list_instance_classes_groups_by_cluster():
+    client = _client("docdb")
+    with Stubber(client) as stub:
+        stub.add_response("describe_db_instances", {"DBInstances": [
+            {"DBInstanceIdentifier": "a-1", "DBClusterIdentifier": "a",
+             "DBInstanceClass": "db.r6g.large"},
+            {"DBInstanceIdentifier": "a-2", "DBClusterIdentifier": "a",
+             "DBInstanceClass": "db.serverless"},
+            {"DBInstanceIdentifier": "b-1", "DBClusterIdentifier": "b",
+             "DBInstanceClass": "db.t4g.medium"},
+        ]}, {"Filters": [{"Name": "engine", "Values": ["docdb"]}]})
+        result = list_instance_classes(FakeSession({"docdb": client}))
+    assert result == {
+        "a": [{"id": "a-1", "instance_class": "db.r6g.large"},
+              {"id": "a-2", "instance_class": "db.serverless"}],
+        "b": [{"id": "b-1", "instance_class": "db.t4g.medium"}],
+    }
+
+
+def test_count_elastic_manual_snapshots():
+    client = _client("docdb-elastic")
+    snap = {"snapshotArn": "s", "snapshotName": "n", "snapshotCreationTime": "t",
+            "status": "ACTIVE"}
+    with Stubber(client) as stub:
+        stub.add_response("list_cluster_snapshots", {"snapshots": [
+            {**snap, "clusterArn": "arn:a"}, {**snap, "clusterArn": "arn:a"},
+            {**snap, "clusterArn": "arn:b"},
+        ]}, {"snapshotType": "manual"})
+        counts = count_elastic_manual_snapshots(FakeSession({"docdb-elastic": client}))
+    assert counts == {"arn:a": 2, "arn:b": 1}

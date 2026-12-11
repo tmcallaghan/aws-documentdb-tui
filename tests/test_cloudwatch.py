@@ -6,6 +6,7 @@ from src.aws.cloudwatch import (
     get_elastic_shard_metrics,
     get_elastic_volume_bytes_used,
     get_instance_metrics,
+    get_window_averages,
 )
 from tests.test_docdb import FakeSession, _client
 
@@ -142,3 +143,43 @@ def test_instance_metrics_maps_each_metric_and_omits_missing():
 
 def test_instance_metrics_no_instances():
     assert get_instance_metrics(FakeSession({}), []) == {}
+
+
+def test_window_averages_weight_every_sample_across_days_and_pages():
+    client = _client("cloudwatch")
+    calls = []
+    pages = [
+        {"MetricDataResults": [
+            {"Id": "w0_sum", "Values": [100.0, 300.0]},      # two days
+            {"Id": "w0_samplecount", "Values": [10.0, 10.0]},
+            {"Id": "w1_sum", "Values": []},                  # no data at all
+            {"Id": "w1_samplecount", "Values": []},
+        ], "NextToken": "p2"},
+        {"MetricDataResults": [
+            {"Id": "w0_sum", "Values": [5.0]},               # a partial third day
+            {"Id": "w0_samplecount", "Values": [1.0]},
+        ]},
+    ]
+
+    def fake_get_metric_data(**kwargs):
+        calls.append(kwargs)
+        return pages[len(calls) - 1]
+
+    client.get_metric_data = fake_get_metric_data
+    result = get_window_averages(FakeSession({"cloudwatch": client}), {
+        "a": ("AWS/DocDB", "VolumeReadIOPs", [{"Name": "DBClusterIdentifier", "Value": "c"}]),
+        "b": ("AWS/DocDB", "VolumeReadIOPs", [{"Name": "DBClusterIdentifier", "Value": "d"}]),
+    }, days=30)
+    # (100 + 300 + 5) / (10 + 10 + 1) samples, not the mean of the three daily averages
+    assert result == {"a": (405.0 / 21, 21)}
+    first = calls[0]
+    assert (first["EndTime"] - first["StartTime"]).days == 30
+    stats = [(q["Id"], q["MetricStat"]["Stat"], q["MetricStat"]["Period"])
+             for q in first["MetricDataQueries"]]
+    assert stats == [("w0_sum", "Sum", 86400), ("w0_samplecount", "SampleCount", 86400),
+                     ("w1_sum", "Sum", 86400), ("w1_samplecount", "SampleCount", 86400)]
+    assert calls[1]["NextToken"] == "p2"
+
+
+def test_window_averages_empty():
+    assert get_window_averages(FakeSession({}), {}) == {}

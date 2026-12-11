@@ -22,8 +22,25 @@ def list_clusters(session: boto3.Session) -> list[dict[str, Any]]:
                 "instance_count": len(cluster.get("DBClusterMembers", [])),
                 "storage_type": cluster.get("StorageType", "standard"),
                 "parameter_group": cluster.get("DBClusterParameterGroup", ""),
+                "serverless_min_dcu": cluster.get(
+                    "ServerlessV2ScalingConfiguration", {}
+                ).get("MinCapacity"),
             })
     return clusters
+
+
+def list_instance_classes(session: boto3.Session) -> dict[str, list[dict[str, str]]]:
+    """Map cluster id -> [{"id", "instance_class"}] for every DocumentDB instance."""
+    client = session.client("docdb")
+    by_cluster: dict[str, list[dict[str, str]]] = {}
+    paginator = client.get_paginator("describe_db_instances")
+    for page in paginator.paginate(Filters=[{"Name": "engine", "Values": ["docdb"]}]):
+        for inst in page["DBInstances"]:
+            by_cluster.setdefault(inst.get("DBClusterIdentifier", ""), []).append({
+                "id": inst["DBInstanceIdentifier"],
+                "instance_class": inst["DBInstanceClass"],
+            })
+    return by_cluster
 
 
 def get_cluster_detail(session: boto3.Session, cluster_id: str) -> dict[str, Any]:
@@ -183,3 +200,14 @@ def stop_cluster(session: boto3.Session, cluster: dict[str, Any]) -> None:
         session.client("docdb-elastic").stop_cluster(clusterArn=cluster["arn"])
     else:
         session.client("docdb").stop_db_cluster(DBClusterIdentifier=cluster["id"])
+
+
+def count_elastic_manual_snapshots(session: boto3.Session) -> dict[str, int]:
+    """Map elastic cluster ARN -> number of manual snapshots."""
+    client = session.client("docdb-elastic")
+    counts: dict[str, int] = {}
+    paginator = client.get_paginator("list_cluster_snapshots")
+    for page in paginator.paginate(snapshotType="manual"):
+        for snapshot in page.get("snapshots", []):
+            counts[snapshot["clusterArn"]] = counts.get(snapshot["clusterArn"], 0) + 1
+    return counts

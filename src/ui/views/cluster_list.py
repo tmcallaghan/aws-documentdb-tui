@@ -11,7 +11,10 @@ from textual.widgets import DataTable, Static
 
 from src.aws.cloudwatch import get_elastic_volume_bytes_used, get_volume_bytes_used
 from src.aws.docdb import get_elastic_cluster_detail, list_clusters, list_elastic_clusters
+from src.cost import CostEstimate, estimate_all
 from src.ui.cluster_actions import toggle_cluster_state
+from src.ui.cost_columns import cost_columns
+from src.ui.dialogs import ConfirmDialog, MessageDialog
 from src.ui.status import status_text
 from src.utils import format_gb
 
@@ -22,10 +25,23 @@ def _elastic_instance_count(detail: dict[str, Any] | None) -> str:
     return str(detail["shard_count"] * detail["shard_instance_count"])
 
 
+COLUMNS = (
+    "Cluster ID", "Type", "Status", "Engine", "Instances",
+    "Storage (GB)", "Storage Type", "Parameter Group",
+)
+
+COST_QUESTION = "Are you sure you want to calculate the estimated monthly cost of every cluster?"
+COST_ASSUMPTIONS = (
+    "On-demand list prices, 730 hours/month, clusters priced as running "
+    "even if stopped; usage from the last 30 days of CloudWatch."
+)
+
+
 class ClusterListView(Container):
     BINDINGS = [
         Binding("r", "refresh", "Refresh"),
         Binding("s", "toggle_state", "Start/Stop"),
+        Binding("p", "estimate_costs", "Estimate cost"),
         Binding("enter", "select_cluster", "Open", show=False),
     ]
 
@@ -33,6 +49,9 @@ class ClusterListView(Container):
         super().__init__()
         self.session = session
         self._clusters: list[dict[str, Any]] = []
+        # (cluster type, cluster id) -> estimate; empty until "p" is used
+        self._estimates: dict[tuple[str, str], CostEstimate] = {}
+        self._estimating = False
 
     def compose(self) -> ComposeResult:
         yield Static("DocumentDB Clusters", classes="title")
@@ -40,10 +59,6 @@ class ClusterListView(Container):
 
     def on_mount(self) -> None:
         table = self.query_one("#cluster-table", DataTable)
-        table.add_columns(
-            "Cluster ID", "Type", "Status", "Engine", "Instances",
-            "Storage (GB)", "Storage Type", "Parameter Group",
-        )
         table.cursor_type = "row"
         # let the yellow status color show on the highlighted row
         table.cursor_foreground_priority = "renderable"
@@ -52,7 +67,7 @@ class ClusterListView(Container):
     def _load_data(self) -> None:
         table = self.query_one("#cluster-table", DataTable)
         cursor_row = table.cursor_row
-        table.clear()
+        table.clear(columns=True)
         clusters: list[dict[str, Any]] = []
         try:
             clusters.extend(list_clusters(self.session))
@@ -89,17 +104,18 @@ class ClusterListView(Container):
             elastic_volumes = {}
             self.notify(f"Error loading elastic storage metrics: {e}", severity="error")
 
+        rows: list[list[Any]] = []
         for c in clusters:
             if c["type"] == "elastic":
                 detail = elastic_details.get(c["id"])
-                table.add_row(
+                rows.append([
                     c["id"], "Elastic", status_text(c["status"]), "—",
                     Text(_elastic_instance_count(detail), justify="right"),
                     Text(format_gb(elastic_volumes.get(c["id"])), justify="right"),
                     "—", "—",
-                )
+                ])
                 continue
-            table.add_row(
+            rows.append([
                 c["id"],
                 "Instance-based",
                 status_text(c["status"]),
@@ -108,7 +124,24 @@ class ClusterListView(Container):
                 Text(format_gb(volume_sizes.get(c["id"])), justify="right"),
                 c["storage_type"],
                 c["parameter_group"],
+            ])
+
+        if self._estimates:
+            # two-line header: the cost banner on top, every column name below it
+            table.header_height = 2
+            cost_header, cost_cells = cost_columns(
+                [self._estimates.get((c["type"], c["id"])) for c in clusters]
             )
+            for name in COLUMNS:
+                table.add_column(Text("\n" + name))
+            table.add_column(cost_header)
+            for row, cell in zip(rows, cost_cells):
+                row.append(cell)
+        else:
+            table.header_height = 1
+            table.add_columns(*COLUMNS)
+        for row in rows:
+            table.add_row(*row)
         if table.row_count:
             table.move_cursor(row=min(cursor_row, table.row_count - 1))
 
@@ -134,6 +167,49 @@ class ClusterListView(Container):
         if 0 <= table.cursor_row < len(self._clusters):
             cluster = self._clusters[table.cursor_row]
             toggle_cluster_state(self.app, self.session, cluster, self._load_data)
+
+    def action_estimate_costs(self) -> None:
+        if self._estimating:
+            self.notify("Already calculating estimated monthly costs")
+            return
+
+        def on_answer(confirmed: bool | None) -> None:
+            if confirmed:
+                self._estimating = True
+                self.notify("Calculating estimated monthly costs…")
+                self.run_worker(self._estimate_in_thread, thread=True, group="costs")
+
+        self.app.push_screen(ConfirmDialog(COST_QUESTION), on_answer)
+
+    def _estimate_in_thread(self) -> None:
+        # runs in a worker thread: AWS calls only, UI updates go back to the app thread
+        try:
+            estimates, warnings = estimate_all(self.session)
+        except Exception as e:
+            self.app.call_from_thread(self._estimate_failed, e)
+            return
+        self.app.call_from_thread(self._estimate_done, estimates, warnings)
+
+    def _estimate_failed(self, error: Exception) -> None:
+        self._estimating = False
+        self.app.push_screen(MessageDialog(f"Could not estimate monthly costs: {error}"))
+
+    def _estimate_done(
+        self, estimates: dict[tuple[str, str], CostEstimate], warnings: list[str]
+    ) -> None:
+        self._estimating = False
+        self._estimates = estimates
+        self._load_data()
+        self.notify(f"Estimated monthly costs calculated. {COST_ASSUMPTIONS}", timeout=10)
+        notes = list(warnings) + [
+            f"{cluster_id}: {note}"
+            for (_type, cluster_id), est in sorted(estimates.items(), key=lambda kv: kv[0][1])
+            for note in est.notes
+        ]
+        if any(not est.complete for est in estimates.values()):
+            notes.append("* total excludes categories that could not be estimated (—)")
+        if notes:
+            self.notify("\n".join(notes), severity="warning", timeout=30)
 
     def action_refresh(self) -> None:
         self._load_data()
