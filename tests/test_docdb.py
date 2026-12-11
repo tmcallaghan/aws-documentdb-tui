@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+import boto3
+from botocore.stub import Stubber
+
+from src.aws.docdb import get_elastic_cluster_detail, list_clusters, list_elastic_clusters
+
+ARN = "arn:aws:docdb-elastic:us-east-1:123456789012:cluster/abc"
+
+
+class FakeSession:
+    """Session stand-in that hands out pre-stubbed clients."""
+
+    region_name = "us-east-1"
+
+    def __init__(self, clients: dict) -> None:
+        self._clients = clients
+
+    def client(self, name: str):
+        return self._clients[name]
+
+
+def _client(service: str):
+    return boto3.client(
+        service,
+        region_name="us-east-1",
+        aws_access_key_id="x",
+        aws_secret_access_key="x",
+    )
+
+
+def test_list_clusters_filters_docdb_and_marks_instance_based():
+    client = _client("docdb")
+    with Stubber(client) as stub:
+        stub.add_response("describe_db_clusters", {"DBClusters": [{
+            "DBClusterIdentifier": "prod",
+            "Status": "available",
+            "EngineVersion": "5.0.0",
+            "DBClusterMembers": [{"DBInstanceIdentifier": "prod-1"}],
+        }]}, {"Filters": [{"Name": "engine", "Values": ["docdb"]}]})
+        clusters = list_clusters(FakeSession({"docdb": client}))
+    assert clusters[0]["id"] == "prod"
+    assert clusters[0]["type"] == "instance-based"
+    assert clusters[0]["instance_count"] == 1
+
+
+def test_list_elastic_clusters_paginates():
+    client = _client("docdb-elastic")
+    with Stubber(client) as stub:
+        stub.add_response(
+            "list_clusters",
+            {"clusters": [{"clusterName": "e1", "clusterArn": ARN, "status": "ACTIVE"}],
+             "nextToken": "t"},
+        )
+        stub.add_response(
+            "list_clusters",
+            {"clusters": [{"clusterName": "e2", "clusterArn": ARN + "2", "status": "CREATING"}]},
+            {"nextToken": "t"},
+        )
+        clusters = list_elastic_clusters(FakeSession({"docdb-elastic": client}))
+    assert [c["id"] for c in clusters] == ["e1", "e2"]
+    assert all(c["type"] == "elastic" for c in clusters)
+    assert clusters[1]["arn"] == ARN + "2"
+    assert clusters[1]["status"] == "CREATING"
+
+
+def test_get_elastic_cluster_detail():
+    client = _client("docdb-elastic")
+    with Stubber(client) as stub:
+        stub.add_response("get_cluster", {"cluster": {
+            "clusterName": "e1",
+            "clusterArn": ARN,
+            "status": "ACTIVE",
+            "clusterEndpoint": "e1.us-east-1.docdb-elastic.amazonaws.com",
+            "adminUserName": "admin",
+            "authType": "PLAIN_TEXT",
+            "createTime": "2026-01-01T00:00:00Z",
+            "kmsKeyId": "AWS_OWNED_KMS_KEY",
+            "preferredMaintenanceWindow": "sun:03:00-sun:03:30",
+            "shardCapacity": 2,
+            "shardCount": 2,
+            "shardInstanceCount": 2,
+            "backupRetentionPeriod": 7,
+            "subnetIds": ["subnet-1"],
+            "vpcSecurityGroupIds": ["sg-1"],
+            "shards": [
+                {"shardId": "s2", "status": "ACTIVE", "createTime": "t"},
+                {"shardId": "s1", "status": "ACTIVE", "createTime": "t"},
+            ],
+        }}, {"clusterArn": ARN})
+        detail = get_elastic_cluster_detail(FakeSession({"docdb-elastic": client}), ARN)
+    assert detail["id"] == "e1"
+    assert detail["shard_count"] == 2
+    assert detail["backup_retention"] == 7
+    assert detail["backup_window"] == ""
+    assert [s["id"] for s in detail["shards"]] == ["s1", "s2"]

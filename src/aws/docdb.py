@@ -9,10 +9,12 @@ def list_clusters(session: boto3.Session) -> list[dict[str, Any]]:
     client = session.client("docdb")
     clusters = []
     paginator = client.get_paginator("describe_db_clusters")
-    for page in paginator.paginate():
+    # the docdb API also returns Neptune/RDS clusters unless filtered by engine
+    for page in paginator.paginate(Filters=[{"Name": "engine", "Values": ["docdb"]}]):
         for cluster in page["DBClusters"]:
             clusters.append({
                 "id": cluster["DBClusterIdentifier"],
+                "type": "instance-based",
                 "status": cluster.get("Status", "unknown"),
                 "engine_version": cluster.get("EngineVersion", ""),
                 "instance_count": len(cluster.get("DBClusterMembers", [])),
@@ -79,3 +81,56 @@ def list_instances(session: boto3.Session, cluster_id: str) -> list[dict[str, An
         inst["role"] = role_map.get(inst["id"], "Unknown")
 
     return instances
+
+
+def list_elastic_clusters(session: boto3.Session) -> list[dict[str, Any]]:
+    """List DocumentDB elastic clusters (name, ARN, status)."""
+    client = session.client("docdb-elastic")
+    clusters = []
+    paginator = client.get_paginator("list_clusters")
+    for page in paginator.paginate():
+        for cluster in page.get("clusters", []):
+            clusters.append({
+                "id": cluster["clusterName"],
+                "type": "elastic",
+                "arn": cluster["clusterArn"],
+                "status": cluster.get("status", "unknown"),
+            })
+    return clusters
+
+
+def get_elastic_cluster_detail(session: boto3.Session, cluster_arn: str) -> dict[str, Any]:
+    """Return configuration and shard details for one elastic cluster."""
+    client = session.client("docdb-elastic")
+    cluster = client.get_cluster(clusterArn=cluster_arn)["cluster"]
+    shards = sorted(
+        (
+            {
+                "id": shard["shardId"],
+                "status": shard.get("status", "unknown"),
+                "create_time": shard.get("createTime", ""),
+            }
+            for shard in cluster.get("shards", [])
+        ),
+        key=lambda s: s["id"],
+    )
+    return {
+        "id": cluster["clusterName"],
+        "arn": cluster["clusterArn"],
+        "status": cluster.get("status", "unknown"),
+        "endpoint": cluster.get("clusterEndpoint", ""),
+        "port": 27017,
+        "admin_user": cluster.get("adminUserName", ""),
+        "auth_type": cluster.get("authType", ""),
+        "shard_count": cluster.get("shardCount", 0),
+        "shard_capacity": cluster.get("shardCapacity", 0),
+        "shard_instance_count": cluster.get("shardInstanceCount"),
+        "backup_retention": cluster.get("backupRetentionPeriod"),
+        "backup_window": cluster.get("preferredBackupWindow", ""),
+        "maintenance_window": cluster.get("preferredMaintenanceWindow", ""),
+        "kms_key_id": cluster.get("kmsKeyId", ""),
+        "subnet_ids": cluster.get("subnetIds", []),
+        "security_group_ids": cluster.get("vpcSecurityGroupIds", []),
+        "create_time": cluster.get("createTime", ""),
+        "shards": shards,
+    }

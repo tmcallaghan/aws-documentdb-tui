@@ -11,6 +11,7 @@ from textual.widgets import Footer, Header
 
 from src.ui.views.cluster_detail import ClusterDetailView
 from src.ui.views.cluster_list import ClusterListView
+from src.ui.views.elastic_cluster_detail import ElasticClusterDetailView
 
 
 # textual-dark with a darker blue row highlight for better contrast.
@@ -56,6 +57,25 @@ class ClusterDetailScreen(Screen):
     def compose(self) -> ComposeResult:
         yield Header()
         yield ClusterDetailView(self.session, self.cluster_id)
+        yield Footer()
+
+    def action_go_back(self) -> None:
+        self.app.pop_screen()
+
+
+class ElasticClusterDetailScreen(Screen):
+    BINDINGS = [
+        Binding("escape", "go_back", "Back"),
+    ]
+
+    def __init__(self, session: boto3.Session, cluster_arn: str) -> None:
+        super().__init__()
+        self.session = session
+        self.cluster_arn = cluster_arn
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield ElasticClusterDetailView(self.session, self.cluster_arn)
         yield Footer()
 
     def action_go_back(self) -> None:
