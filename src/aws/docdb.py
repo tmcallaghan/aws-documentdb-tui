@@ -94,7 +94,7 @@ def list_elastic_clusters(session: boto3.Session) -> list[dict[str, Any]]:
                 "id": cluster["clusterName"],
                 "type": "elastic",
                 "arn": cluster["clusterArn"],
-                "status": cluster.get("status", "unknown"),
+                "status": cluster.get("status", "unknown").lower(),
             })
     return clusters
 
@@ -107,7 +107,7 @@ def get_elastic_cluster_detail(session: boto3.Session, cluster_arn: str) -> dict
         (
             {
                 "id": shard["shardId"],
-                "status": shard.get("status", "unknown"),
+                "status": shard.get("status", "unknown").lower(),
                 "create_time": shard.get("createTime", ""),
             }
             for shard in cluster.get("shards", [])
@@ -117,7 +117,7 @@ def get_elastic_cluster_detail(session: boto3.Session, cluster_arn: str) -> dict
     return {
         "id": cluster["clusterName"],
         "arn": cluster["clusterArn"],
-        "status": cluster.get("status", "unknown"),
+        "status": cluster.get("status", "unknown").lower(),
         "endpoint": cluster.get("clusterEndpoint", ""),
         "port": 27017,
         "admin_user": cluster.get("adminUserName", ""),

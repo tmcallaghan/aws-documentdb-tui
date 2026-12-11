@@ -11,7 +11,7 @@ from src.ui.views.elastic_cluster_detail import format_elastic_detail
 ELASTIC_DETAIL = {
     "id": "beta-elastic",
     "arn": "arn:elastic/beta",
-    "status": "ACTIVE",
+    "status": "active",
     "endpoint": "beta.docdb-elastic.amazonaws.com",
     "port": 27017,
     "admin_user": "admin",
@@ -27,8 +27,8 @@ ELASTIC_DETAIL = {
     "security_group_ids": ["sg-1"],
     "create_time": "2026-01-01T00:00:00Z",
     "shards": [
-        {"id": "shard-a", "status": "ACTIVE", "create_time": "2026-01-01"},
-        {"id": "shard-b", "status": "ACTIVE", "create_time": "2026-01-01"},
+        {"id": "shard-a", "status": "active", "create_time": "2026-01-01"},
+        {"id": "shard-b", "status": "active", "create_time": "2026-01-01"},
     ],
 }
 
@@ -47,7 +47,7 @@ def _patch_aws(monkeypatch, elastic_error: Exception | None = None):
         if elastic_error:
             raise elastic_error
         return [{"id": "beta-elastic", "type": "elastic",
-                 "arn": "arn:elastic/beta", "status": "ACTIVE"}]
+                 "arn": "arn:elastic/beta", "status": "active"}]
 
     volume_calls = []
 
@@ -87,7 +87,7 @@ def test_main_screen_lists_all_clusters_sorted_by_name(monkeypatch):
             assert [r[0] for r in rows] == ["alpha", "beta-elastic", "Zeta"]
             assert [r[1] for r in rows] == ["Instance-based", "Elastic", "Instance-based"]
             assert rows[0][5] == "2.0"
-            assert rows[1][2] == "ACTIVE"
+            assert rows[1][2] == "active"
 
     asyncio.run(run())
     # elastic clusters are not part of the VolumeBytesUsed query

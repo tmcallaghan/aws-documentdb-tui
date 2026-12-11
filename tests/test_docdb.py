@@ -61,7 +61,7 @@ def test_list_elastic_clusters_paginates():
     assert [c["id"] for c in clusters] == ["e1", "e2"]
     assert all(c["type"] == "elastic" for c in clusters)
     assert clusters[1]["arn"] == ARN + "2"
-    assert clusters[1]["status"] == "CREATING"
+    assert clusters[1]["status"] == "creating"
 
 
 def test_get_elastic_cluster_detail():
@@ -90,6 +90,8 @@ def test_get_elastic_cluster_detail():
         }}, {"clusterArn": ARN})
         detail = get_elastic_cluster_detail(FakeSession({"docdb-elastic": client}), ARN)
     assert detail["id"] == "e1"
+    assert detail["status"] == "active"
+    assert {s["status"] for s in detail["shards"]} == {"active"}
     assert detail["shard_count"] == 2
     assert detail["backup_retention"] == 7
     assert detail["backup_window"] == ""
