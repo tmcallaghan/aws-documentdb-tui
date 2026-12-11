@@ -1,51 +1,238 @@
 # aws-documentdb-tui
 
-Manage your Amazon DocumentDB clusters without ever leaving the terminal.
+Manage your Amazon DocumentDB clusters without leaving the terminal.
 
-**aws-documentdb-tui** brings the full power of the AWS DocumentDB console to your command line — fast, keyboard-driven, and distraction-free. Browse clusters, inspect instances, manage snapshots, tweak parameter groups, and monitor performance metrics, all from a beautiful terminal interface that works everywhere Python runs.
+**aws-documentdb-tui** is a fast, keyboard-driven terminal UI for Amazon DocumentDB. See every
+instance-based and elastic cluster in a region at a glance, drill into instances and shards with
+live CloudWatch metrics, start and stop clusters safely, and estimate what each cluster costs per
+month — all from SSH sessions, jump boxes, or your laptop.
 
-## Why?
-
-- **Stay in flow** — no browser tab switching, no clicking through console pages
-- **Lightning fast** — navigate your entire fleet in seconds with keyboard shortcuts
-- **Works anywhere** — SSH sessions, remote jump boxes, local dev machines, Windows, macOS, Linux
-- **Real-time insight** — see cluster status, storage usage, and CloudWatch metrics at a glance
-
-## Quick Start
-
-```bash
-pip install -e .
-docdb-tui --profile my-aws-profile --region us-east-1
+```
+                                                                                                            ─────────── Estimated Monthly $ ────────────
+ Cluster ID     Type            Status     Engine  Instances  Storage (GB)  Storage Type  Parameter Group   Instance  Storage       IO   Backup    Total
+ analytics      Elastic         active     —              12         842.5  —             —                    4,625      253        0        0    4,878
+ orders-prod    Instance-based  available  8.0.3           3       1,204.7  iopt1         default.docdb8.0     1,330      361        0        5    1,696
+ reporting-dev  Instance-based  stopped    5.0.2           1          18.3  standard      default.docdb5.0       202        2        4        0      207
+ sessions       Instance-based  starting   8.0.3           2           0.6  iopt1         default.docdb8.0       595        0        0        0      595
 ```
 
-## Features
+*(Example data. In the app, statuses are color-coded and the cost columns appear after pressing `p`.)*
 
-- Cluster overview with status, engine version, instance count, storage usage, and parameter groups
-- Keyboard-driven navigation with refresh-on-demand
-- Built on [Textual](https://github.com/Textualize/textual) for a rich, modern terminal experience
-- Powered by boto3 with support for AWS profiles and region selection
+## Highlights
 
-## Requirements
+- **One view of every cluster** — instance-based and elastic clusters together, sorted by name,
+  with status, engine, instance count, storage used, storage type, and parameter group.
+- **Status at a glance** — running clusters, instances, and shards are green, stopped ones red,
+  and anything in transition (starting, stopping, modifying, …) yellow.
+- **Instance-level detail** — per-instance CPU, connections, replica lag, read/write IOPS, and
+  serverless capacity, plus cluster endpoints, ARN, backup retention, and serverless scaling.
+- **Elastic cluster detail** — shard configuration and per-shard storage, primary/replica CPU,
+  and replica lag.
+- **Safe start/stop** — checks the cluster's *live* status first and asks before acting, with
+  "No" as the default. An opt-in unsafe mode skips the question for when you mean it.
+- **Estimated monthly cost** — per-cluster instance, storage, I/O, and backup estimates from
+  current AWS list prices and 30 days of CloudWatch usage.
+- **Read-friendly anywhere** — colors chosen to stay readable in 16-, 256-, and true-color
+  terminals. Built on [Textual](https://github.com/Textualize/textual), which runs on Linux,
+  macOS, and Windows.
 
-- Python 3.9+
-- AWS credentials with the following minimum IAM policy:
+## Install and run
+
+Requires Python 3.9 or newer (developed and tested on Python 3.13).
+
+```bash
+git clone https://github.com/tmcallaghan/aws-documentdb-tui.git
+cd aws-documentdb-tui
+pip install -e .
+docdb-tui
+```
+
+You can also run it without installing the `docdb-tui` command: from the repository root,
+`pip install -r requirements.txt` then `python -m src.main`.
+
+### Command-line options
+
+Both options are **optional**. With neither, the tool uses your default AWS profile and the
+region configured for it in `~/.aws/config`.
+
+| Option | Why you'd use it | When omitted |
+|---|---|---|
+| `--profile NAME` | Use a different named profile from `~/.aws/config` / `~/.aws/credentials` — for example another account or role — without changing your environment. A profile given this way also takes precedence over credentials in environment variables. | The profile named by the `AWS_PROFILE` environment variable, otherwise `default`. Credentials come from the standard AWS credential chain, so environment variables (`AWS_ACCESS_KEY_ID`, …), SSO, or an EC2/ECS instance role also work. Without `--profile`, credentials in environment variables take precedence over the profile's, even when `AWS_PROFILE` is set. |
+| `--region NAME` | Look at clusters in a region other than your profile's default. Each run shows one region. | The `region` set for the profile in `~/.aws/config` (or `$AWS_CONFIG_FILE`). If the profile has no region, `AWS_DEFAULT_REGION` is used. |
+
+The region is chosen in this order: `--region`, then the profile's `region` in `~/.aws/config`,
+then `AWS_DEFAULT_REGION`. The config file deliberately wins over `AWS_DEFAULT_REGION`. Note that
+`AWS_REGION` is **not** read. If no region is found, or `--profile` names a profile that doesn't
+exist, the tool exits with an explanation instead of starting:
+
+```
+Failed to create AWS session: no AWS region configured; set 'region' in ~/.aws/config or pass --region
+```
+
+Examples:
+
+```bash
+docdb-tui                                   # default profile and its region
+docdb-tui --region eu-west-1                # default profile, another region
+docdb-tui --profile prod                    # the "prod" profile and its region
+docdb-tui --profile prod --region us-west-2 # both
+```
+
+## Screens
+
+### Clusters (main screen)
+
+Lists every DocumentDB cluster in the region — instance-based and elastic — sorted by name.
+Other engines that share the same API (Neptune, Aurora) are excluded.
+
+| Column | Instance-based | Elastic |
+|---|---|---|
+| Status | Cluster status, color-coded | Cluster status, color-coded (`active` = running) |
+| Engine | Engine version | — |
+| Instances | Number of instances | Shards × instances per shard |
+| Storage (GB) | Latest `VolumeBytesUsed` (last 6 hours) | Sum of each shard's latest `VolumeBytesUsed` (last 14 days, so stopped clusters still show a size) |
+| Storage Type | `standard` or `iopt1` (I/O-Optimized) | — |
+| Parameter Group | Cluster parameter group | — |
+
+Press `Enter` to open a cluster, `p` to add [estimated monthly costs](#estimated-monthly-cost).
+
+### Instance-based cluster detail
+
+An info panel (alphabetical): ARN, backup retention, cluster name, created time (UTC), endpoint,
+engine, instance count, parameter group and its status, reader endpoint, serverless DCU range
+(when the cluster has a serverless scaling configuration), status, storage used, storage type,
+and type.
+
+Below it, one row per instance:
+
+| Column | Source |
+|---|---|
+| Instance, Status, Role, Region & AZ, Instance Class | DocumentDB API (Role is Writer or Reader) |
+| CPU %, Connections, Replica Lag (ms), Read IOPS, Write IOPS | Latest 5-minute CloudWatch average from the last hour |
+| DCU/Util % | Serverless instances only: current DCUs / DCU utilization %, e.g. `5.0/2.0` |
+
+Values show `—` when there's no recent data — for example a stopped cluster, replica lag on the
+writer, or DCUs on a provisioned instance.
+
+### Elastic cluster detail
+
+An info panel (alphabetical): ARN, backup retention, cluster name, created time (UTC), endpoint,
+instances per shard, shard capacity (vCPUs), shard count, status, and type.
+
+Below it, one row per shard: shard ID, status, storage (latest value from the last 14 days),
+and primary CPU %, replica CPU %, and replica lag (latest 5-minute average from the last hour).
+
+## Keys
+
+| Key | Where | Action |
+|---|---|---|
+| `↑` `↓` | Tables | Move the highlight |
+| `Enter` | Clusters | Open the highlighted cluster |
+| `Esc` | Detail screens | Back to the cluster list |
+| `r` | Any screen | Refresh |
+| `s` | Any screen | Start a stopped cluster or stop a running one, after confirming |
+| `S` | Any screen | Same as `s`, but skips the confirmation **only in unsafe mode** |
+| `u` | Any screen | Toggle unsafe mode (off at every launch) |
+| `p` | Clusters | Estimate monthly costs, after confirming |
+| `q` | Clusters | Quit |
+
+In confirmation dialogs: `y` = Yes, `n` or `Esc` = No, `←` `→` move between the buttons, and
+`Enter` presses the highlighted one ("No" is highlighted by default).
+
+The footer lists the main keys for the current screen (`Enter`, `S`, and the dialog keys aren't shown there).
+
+## Starting and stopping clusters
+
+Press `s` on a cluster (in the list or on its detail screen). The tool first fetches the
+cluster's **current status from AWS** — the screen may be out of date — and then:
+
+| Live status | What happens |
+|---|---|
+| `stopped` | Asks "Are you sure you want to start cluster *name*?" |
+| `available` (or `active` for elastic clusters) | Asks "Are you sure you want to stop cluster *name*?" |
+| Anything else (`starting`, `stopping`, `modifying`, …) | Explains why the cluster can't be started or stopped right now |
+
+The question defaults to **No**. After a start or stop, the screen refreshes. AWS can take a few
+seconds to report the new status (press `r` to check again); it shows in yellow while the cluster
+transitions.
+
+### Unsafe mode
+
+Press `u` to turn on unsafe mode. The header turns red and reads
+`UNSAFE MODE: S starts/stops without confirmation`, and the footer shows `u Unsafe: on`. While
+it's on, capital `S` starts or stops the highlighted cluster without asking. Everything else
+still applies: the live status check, the explanation for statuses that can't be changed, and a
+warning notification confirming what was done. Lowercase `s` always asks, and unsafe mode is off
+every time the tool starts.
+
+## Estimated monthly cost
+
+Press `p` on the cluster list and confirm. The tool fetches current on-demand list prices for the
+region from the AWS Price List API and 30 days of usage from CloudWatch, then adds five columns
+under an **Estimated Monthly $** header: Instance, Storage, IO, Backup, and Total (whole dollars).
+The calculation runs in the background; the screen stays usable.
+
+| Category | Instance-based clusters | Elastic clusters |
+|---|---|---|
+| Instance | Each instance's hourly price for its class *and* storage type (I/O-Optimized instances cost more) × 730 hours. Serverless instances: average DCUs over the last 30 days × 730 hours × the DCU-hour price. | Shards × instances per shard × vCPUs per instance × 730 hours × the vCPU-hour price |
+| Storage | Current storage × the GB-month price for its storage type | Current storage × the elastic GB-month price |
+| IO | Standard storage: billed read + write I/Os over the last 30 days, scaled to a month, × the per-request price. I/O-Optimized: $0. | $0 — I/O is included in elastic vCPU pricing |
+| Backup | Average of `TotalBackupStorageBilled` over the last 30 days (already excludes the free allowance) × the backup GB-month price | Manual snapshots beyond the free allowance of 100% of the cluster's storage, × the backup GB-month price |
+
+Things to know:
+
+- **Clusters are priced as running all month**, even if they're stopped right now — the estimate
+  is the cost of the cluster as configured. (DocumentDB automatically restarts instance-based and
+  elastic clusters that have been stopped for 7 days.)
+- A month is **730 hours**, the same convention AWS pricing examples use.
+- **On-demand list prices only.** Reserved instances, savings plans, free trials, CPU credits
+  (`db.t3`/`db.t4g`), extended support, data transfer, and global-cluster replicated writes are
+  not included.
+- When a cluster has less than 30 days of usage data, the available days are scaled up to a month.
+- The elastic API doesn't report snapshot sizes, so each manual snapshot is assumed to be the
+  cluster's current size.
+- If a category can't be estimated, it shows `—`, that row's Total gets a `*` (it covers only the
+  categories that could be estimated), and a notification explains why.
+- Costs stay on screen through refreshes. Press `p` again to recalculate.
+
+## IAM permissions
+
+The full feature set needs the following 11 actions. Amazon DocumentDB instance-based clusters use
+the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
     {
+      "Sid": "ViewClustersAndMetrics",
       "Effect": "Allow",
       "Action": [
         "rds:DescribeDBClusters",
-        "rds:DescribeDBInstances"
+        "rds:DescribeDBInstances",
+        "docdb-elastic:ListClusters",
+        "docdb-elastic:GetCluster",
+        "cloudwatch:GetMetricData"
       ],
       "Resource": "*"
     },
     {
+      "Sid": "StartStopClusters",
       "Effect": "Allow",
       "Action": [
-        "cloudwatch:GetMetricData"
+        "rds:StartDBCluster",
+        "rds:StopDBCluster",
+        "docdb-elastic:StartCluster",
+        "docdb-elastic:StopCluster"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "EstimateMonthlyCosts",
+      "Effect": "Allow",
+      "Action": [
+        "pricing:GetProducts",
+        "docdb-elastic:ListClusterSnapshots"
       ],
       "Resource": "*"
     }
@@ -53,6 +240,75 @@ docdb-tui --profile my-aws-profile --region us-east-1
 }
 ```
 
+| Action | Used for |
+|---|---|
+| `rds:DescribeDBClusters` | Listing clusters, cluster details, cost estimates, and the live status check before start/stop |
+| `rds:DescribeDBInstances` | Instances on the detail screen and in cost estimates |
+| `docdb-elastic:ListClusters` | Listing elastic clusters |
+| `docdb-elastic:GetCluster` | Elastic instance counts and storage on the cluster list, elastic cluster and shard details, cost estimates, and the live status check before start/stop |
+| `cloudwatch:GetMetricData` | Storage used, instance and shard metrics, and 30-day usage for cost estimates |
+| `rds:StartDBCluster`, `rds:StopDBCluster` | Starting and stopping instance-based clusters |
+| `docdb-elastic:StartCluster`, `docdb-elastic:StopCluster` | Starting and stopping elastic clusters |
+| `pricing:GetProducts` | Current list prices for cost estimates |
+| `docdb-elastic:ListClusterSnapshots` | Counting elastic manual snapshots for backup cost estimates |
+
+Notes:
+
+- **Read-only use:** omit the `StartStopClusters` statement. Everything else works; `s`/`S` will
+  report that the start or stop wasn't permitted.
+- **Limiting start/stop to specific clusters:** replace `"Resource": "*"` in the
+  `StartStopClusters` statement with cluster ARNs —
+  `arn:aws:rds:REGION:ACCOUNT_ID:cluster:CLUSTER_NAME` for instance-based clusters and
+  `arn:aws:docdb-elastic:REGION:ACCOUNT_ID:cluster/CLUSTER_ID` for elastic clusters. Keep the
+  other statements at `"*"`: they list and read everything in the region, and
+  `docdb-elastic:ListClusters`, `docdb-elastic:ListClusterSnapshots`, and `pricing:GetProducts`
+  don't support resource-level permissions at all.
+- **The Price List API is always called in `us-east-1`**, whichever region you're viewing (it
+  serves prices for every region). If a service control policy restricts which regions you can
+  call, allow `pricing:GetProducts` in `us-east-1`.
+
+### With fewer permissions
+
+The tool keeps running when an action is denied and shows AWS's error message. What you lose:
+
+| Missing action | Effect |
+|---|---|
+| `rds:DescribeDBClusters` | Instance-based clusters aren't listed (elastic clusters still are), and cost estimates fail. |
+| `rds:DescribeDBInstances` | The instance table on the detail screen is empty, and cost estimates fail. |
+| `docdb-elastic:ListClusters` | Elastic clusters aren't listed. Everything else works, including cost estimates for instance-based clusters. |
+| `docdb-elastic:GetCluster` | Elastic clusters are listed without instance or storage numbers, their detail screen shows an error, start/stop can't check their status, and their estimated cost shows `—`. |
+| `cloudwatch:GetMetricData` | Storage shows `—` on the cluster list, the instance-based detail screen shows an error instead of the cluster's details and instances, elastic shard metrics show `—`, and cost estimates fail. |
+| A start/stop action | `s`/`S` asks as usual, then reports that the start or stop wasn't permitted. |
+| `pricing:GetProducts` | `p` reports that costs can't be estimated. |
+| `docdb-elastic:ListClusterSnapshots` | Elastic clusters' Backup cost shows `—` (and their Total a `*`). Instance-based estimates are unaffected. |
+
+## Terminal tips
+
+- **Colors:** many terminals support 24-bit color but don't advertise it. If colors look off, try
+  `export COLORTERM=truecolor` before starting. The tool's colors are chosen to stay distinct in
+  16- and 256-color terminals too.
+- **Width:** the cluster list needs about 110 columns, and about 155 once the cost columns are
+  added (more with long cluster names). In a narrower terminal, scroll the table sideways with
+  `←` `→`.
+
+## Not yet supported
+
+Planned, following the DocumentDB console: creating, modifying, and deleting clusters and
+instances; snapshots; parameter groups; subnet groups; events; security group and encryption
+management; and logs. See the [open issues](https://github.com/tmcallaghan/aws-documentdb-tui/issues)
+for smaller improvements in progress.
+
+## Development
+
+```bash
+pip install -e .
+pip install pytest
+python -m pytest tests/
+```
+
+AWS calls live in `src/aws/`, the cost calculation in `src/cost.py`, and the Textual screens in
+`src/ui/`. The tests mock or stub every AWS call, so they run without credentials.
+
 ## License
 
-Apache 2.0
+Apache 2.0 — see [LICENSE](LICENSE).
