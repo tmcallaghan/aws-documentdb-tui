@@ -81,8 +81,14 @@ class ClusterDetailView(Container):
 
         try:
             detail = get_cluster_detail(self.session, self.cluster_id)
-            volume = get_volume_bytes_used(self.session, [self.cluster_id])
-            bytes_used = volume.get(self.cluster_id)
+            # a CloudWatch failure only loses the storage figure, not the whole panel
+            try:
+                bytes_used = get_volume_bytes_used(self.session, [self.cluster_id]).get(
+                    self.cluster_id
+                )
+            except Exception as e:
+                bytes_used = None
+                self.notify(f"Error loading storage metrics: {e}", severity="error")
             storage_gb = "—" if bytes_used is None else f"{format_gb(bytes_used)} GB"
 
             pg = f"{detail['parameter_group']} ({detail['parameter_group_status']})"
@@ -117,8 +123,12 @@ class ClusterDetailView(Container):
         table.clear()
         try:
             instances = list_instances(self.session, self.cluster_id)
-            instance_ids = [inst["id"] for inst in instances]
-            metrics = get_instance_metrics(self.session, instance_ids)
+            # a CloudWatch failure only loses the metric columns, not the instance list
+            try:
+                metrics = get_instance_metrics(self.session, [inst["id"] for inst in instances])
+            except Exception as e:
+                metrics = {}
+                self.notify(f"Error loading instance metrics: {e}", severity="error")
 
             for inst in instances:
                 m = metrics.get(inst["id"], {})

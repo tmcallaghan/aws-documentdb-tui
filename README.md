@@ -277,7 +277,7 @@ The tool keeps running when an action is denied and shows AWS's error message. W
 | `rds:DescribeDBInstances` | The instance table on the detail screen is empty, and cost estimates fail. |
 | `docdb-elastic:ListClusters` | Elastic clusters aren't listed. Everything else works, including cost estimates for instance-based clusters. |
 | `docdb-elastic:GetCluster` | Elastic clusters are listed without instance or storage numbers, their detail screen shows an error, start/stop can't check their status, and their estimated cost shows `—`. |
-| `cloudwatch:GetMetricData` | Storage shows `—` on the cluster list, the instance-based detail screen shows an error instead of the cluster's details and instances, elastic shard metrics show `—`, and cost estimates fail. |
+| `cloudwatch:GetMetricData` | Storage and all metrics show `—` (cluster details and instance and shard lists still load), and cost estimates fail. |
 | A start/stop action | `s`/`S` asks as usual, then reports that the start or stop wasn't permitted. |
 | `pricing:GetProducts` | `p` reports that costs can't be estimated. |
 | `docdb-elastic:ListClusterSnapshots` | Elastic clusters' Backup cost shows `—` (and their Total a `*`). Instance-based estimates are unaffected. |

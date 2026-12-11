@@ -4,6 +4,7 @@ import asyncio
 import re
 from datetime import datetime, timezone
 
+import pytest
 from textual.widgets import DataTable, Static
 
 from src.app import ClusterDetailScreen, DocDBApp, ElasticClusterDetailScreen
@@ -288,5 +289,54 @@ def test_instance_table_new_columns_and_provisioned_cluster(monkeypatch):
             assert rows[1][5:] == ["1.0", "2", "22", "1,234.6", "0.0", "—"]
             info = str(app.screen.query_one("#cluster-info", Static).content)
             assert "Serverless DCU" not in info
+
+    asyncio.run(run())
+
+
+def _fail(*args):
+    raise RuntimeError("AccessDenied: cloudwatch:GetMetricData")
+
+
+@pytest.mark.parametrize("failing", ["storage", "instances", "both"])
+def test_cloudwatch_failure_keeps_cluster_details_and_instances(monkeypatch, failing):
+    _patch_aws(monkeypatch)
+    monkeypatch.setattr(cluster_detail, "list_instances", lambda s, cid: [
+        {"id": "alpha-1", "status": "available", "role": "Writer", "az": "a",
+         "region": "r", "instance_class": "db.r6g.large"},
+    ])
+    monkeypatch.setattr(cluster_detail, "get_instance_metrics",
+                        lambda s, ids: {"alpha-1": {"cpu_percent": 12.5}})
+    if failing in ("storage", "both"):
+        monkeypatch.setattr(cluster_detail, "get_volume_bytes_used", _fail)
+    if failing in ("instances", "both"):
+        monkeypatch.setattr(cluster_detail, "get_instance_metrics", _fail)
+
+    async def run() -> None:
+        app = DocDBApp(session=None)
+        async with app.run_test(size=(180, 40)) as pilot:
+            await pilot.pause()
+            await pilot.press("enter")
+            await pilot.pause()
+            info = str(app.screen.query_one("#cluster-info", Static).content)
+            assert "Error loading cluster" not in info
+            assert "  Cluster             alpha" in info.splitlines()
+            storage = "—" if failing in ("storage", "both") else "1,651.3 GB"
+            assert f"  Storage (GB)        {storage}" in info.splitlines()
+
+            rows = _row_values(app.screen.query_one("#instance-table", DataTable))
+            assert [r[:5] for r in rows] == [
+                ["alpha-1", "available", "Writer", "r/a", "db.r6g.large"]]
+            cpu = "—" if failing in ("instances", "both") else "12.5"
+            assert rows[0][5] == cpu
+
+            errors = [n.message for n in app._notifications if n.severity == "error"]
+            expected = []
+            if failing in ("storage", "both"):
+                expected.append(
+                    "Error loading storage metrics: AccessDenied: cloudwatch:GetMetricData")
+            if failing in ("instances", "both"):
+                expected.append(
+                    "Error loading instance metrics: AccessDenied: cloudwatch:GetMetricData")
+            assert errors == expected
 
     asyncio.run(run())
