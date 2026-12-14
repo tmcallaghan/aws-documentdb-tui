@@ -42,10 +42,12 @@ def _patch_aws(monkeypatch, elastic_error: Exception | None = None):
     monkeypatch.setattr(cluster_list, "list_clusters", lambda s: [
         {"id": "Zeta", "type": "instance-based", "status": "available",
          "engine_version": "5.0.0", "instance_count": 1,
-         "storage_type": "standard", "parameter_group": "default.docdb5.0"},
+         "storage_type": "standard", "parameter_group": "default.docdb5.0",
+         "parameter_group_status": "in-sync"},
         {"id": "alpha", "type": "instance-based", "status": "available",
          "engine_version": "4.0.0", "instance_count": 3,
-         "storage_type": "iopt1", "parameter_group": "default.docdb4.0"},
+         "storage_type": "iopt1", "parameter_group": "default.docdb4.0",
+         "parameter_group_status": "pending-reboot"},
     ])
 
     def fake_elastic(session):
@@ -116,6 +118,15 @@ def test_main_screen_lists_all_clusters_sorted_by_name(monkeypatch):
             # elastic: 2 shards * 2 instances per shard, summed shard volume
             assert rows[1][4] == "4"
             assert rows[1][5] == "7,022.4"
+            # parameter group status follows the parameter group name
+            assert [r[7:9] for r in rows] == [
+                ["default.docdb4.0", "pending-reboot"], ["—", "—"],
+                ["default.docdb5.0", "in-sync"],
+            ]
+            table = app.screen.query_one("#cluster-table", DataTable)
+            assert [str(c.label) for c in table.columns.values()][7:] == [
+                "Parameter Group", "PG Status"]
+            assert str(table.get_row_at(0)[8].style) == TRANSITIONAL_STYLE
             errors = [n.message for n in app._notifications if n.severity == "error"]
             assert errors == []
 
@@ -168,6 +179,7 @@ def test_selecting_elastic_cluster_opens_elastic_detail(monkeypatch):
             assert "  Serverless DCU      min 4 / max 256" in lines
             assert lines[0] == "  ARN                 arn:aws:rds:us-east-1:123456789012:cluster:alpha"
             assert "  Type                Instance-based" in lines
+            assert "  Parameter Group     pg (in-sync)" in lines
 
     asyncio.run(run())
 
@@ -262,9 +274,11 @@ def test_instance_table_new_columns_and_provisioned_cluster(monkeypatch):
     })
     monkeypatch.setattr(cluster_detail, "list_instances", lambda s, cid: [
         {"id": "w", "status": "available", "role": "Writer", "az": "a",
-         "region": "r", "instance_class": "db.serverless"},
+         "region": "r", "instance_class": "db.serverless",
+         "parameter_group_status": "in-sync"},
         {"id": "rr", "status": "available", "role": "Reader", "az": "b",
-         "region": "r", "instance_class": "db.r6g.large"},
+         "region": "r", "instance_class": "db.r6g.large",
+         "parameter_group_status": "pending-reboot"},
     ])
     monkeypatch.setattr(cluster_detail, "get_instance_metrics", lambda s, ids: {
         "w": {"cpu_percent": 3.21, "connections": 1200, "read_iops": 0.0,
@@ -281,12 +295,12 @@ def test_instance_table_new_columns_and_provisioned_cluster(monkeypatch):
             await pilot.pause()
             table = app.screen.query_one("#instance-table", DataTable)
             assert [str(c.label) for c in table.columns.values()][5:] == [
-                "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
+                "PG Status", "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
                 "DCU/Util %",
             ]
             rows = _row_values(table)
-            assert rows[0][5:] == ["3.2", "1,200", "—", "0.0", "9.5", "5.0/2.0"]
-            assert rows[1][5:] == ["1.0", "2", "22", "1,234.6", "0.0", "—"]
+            assert rows[0][5:] == ["in-sync", "3.2", "1,200", "—", "0.0", "9.5", "5.0/2.0"]
+            assert rows[1][5:] == ["pending-reboot", "1.0", "2", "22", "1,234.6", "0.0", "—"]
             info = str(app.screen.query_one("#cluster-info", Static).content)
             assert "Serverless DCU" not in info
 
@@ -326,8 +340,9 @@ def test_cloudwatch_failure_keeps_cluster_details_and_instances(monkeypatch, fai
             rows = _row_values(app.screen.query_one("#instance-table", DataTable))
             assert [r[:5] for r in rows] == [
                 ["alpha-1", "available", "Writer", "r/a", "db.r6g.large"]]
+            assert rows[0][5] == "—"  # no parameter group status given
             cpu = "—" if failing in ("instances", "both") else "12.5"
-            assert rows[0][5] == cpu
+            assert rows[0][6] == cpu
 
             errors = [n.message for n in app._notifications if n.severity == "error"]
             expected = []

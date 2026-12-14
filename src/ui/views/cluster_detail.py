@@ -10,7 +10,7 @@ from textual.widgets import DataTable, Static
 from src.aws.cloudwatch import get_instance_metrics, get_volume_bytes_used
 from src.aws.docdb import get_cluster_detail, list_instances
 from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
-from src.ui.status import label_rows, status_text
+from src.ui.status import label_rows, parameter_group_status_text, status_text
 from src.utils import format_datetime, format_gb, format_number
 
 
@@ -68,7 +68,7 @@ class ClusterDetailView(Container):
         table = self.query_one("#instance-table", DataTable)
         table.add_columns(
             "Instance", "Status", "Role", "Region & AZ", "Instance Class",
-            "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
+            "PG Status", "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
             "DCU/Util %",
         )
         table.cursor_type = "row"
@@ -91,7 +91,11 @@ class ClusterDetailView(Container):
                 self.notify(f"Error loading storage metrics: {e}", severity="error")
             storage_gb = "—" if bytes_used is None else f"{format_gb(bytes_used)} GB"
 
-            pg = f"{detail['parameter_group']} ({detail['parameter_group_status']})"
+            pg = Text.assemble(
+                f"{detail['parameter_group']} (",
+                parameter_group_status_text(detail["parameter_group_status"]),
+                ")",
+            )
             rows = [
                 ("Cluster", detail["id"]),
                 ("Type", "Instance-based"),
@@ -140,6 +144,7 @@ class ClusterDetailView(Container):
                     inst["role"],
                     region_az,
                     inst["instance_class"],
+                    parameter_group_status_text(inst.get("parameter_group_status", "—")),
                     Text(format_number(m.get("cpu_percent")), justify="right"),
                     Text(format_number(m.get("connections"), 0), justify="right"),
                     Text(format_number(m.get("replica_lag_ms"), 0), justify="right"),

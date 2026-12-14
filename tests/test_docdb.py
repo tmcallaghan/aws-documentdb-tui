@@ -6,7 +6,9 @@ import boto3
 from botocore.stub import Stubber
 
 from src.aws.docdb import (
+    cluster_parameter_group_status,
     count_elastic_manual_snapshots,
+    list_instances,
     list_instance_classes,
     get_cluster_detail,
     get_elastic_cluster_detail,
@@ -174,3 +176,52 @@ def test_count_elastic_manual_snapshots():
         ]}, {"snapshotType": "manual"})
         counts = count_elastic_manual_snapshots(FakeSession({"docdb-elastic": client}))
     assert counts == {"arn:a": 2, "arn:b": 1}
+
+
+def test_cluster_parameter_group_status_aggregates_members():
+    def m(status):
+        return {"DBInstanceIdentifier": "i", "DBClusterParameterGroupStatus": status}
+
+    assert cluster_parameter_group_status([]) == "—"
+    assert cluster_parameter_group_status([m("in-sync"), m("in-sync")]) == "in-sync"
+    assert cluster_parameter_group_status([m("in-sync"), m("pending-reboot")]) == "pending-reboot"
+    assert cluster_parameter_group_status(
+        [m("pending-reboot"), m("applying"), m("in-sync")]) == "applying, pending-reboot"
+
+
+def test_list_clusters_includes_parameter_group_status():
+    client = _client("docdb")
+    with Stubber(client) as stub:
+        stub.add_response("describe_db_clusters", {"DBClusters": [
+            {"DBClusterIdentifier": "a", "DBClusterParameterGroup": "pg",
+             "DBClusterMembers": [
+                 {"DBInstanceIdentifier": "a-1", "DBClusterParameterGroupStatus": "in-sync"},
+                 {"DBInstanceIdentifier": "a-2",
+                  "DBClusterParameterGroupStatus": "pending-reboot"}]},
+            {"DBClusterIdentifier": "empty"},
+        ]}, {"Filters": [{"Name": "engine", "Values": ["docdb"]}]})
+        clusters = list_clusters(FakeSession({"docdb": client}))
+    assert [c["parameter_group_status"] for c in clusters] == ["pending-reboot", "—"]
+
+
+def test_list_instances_includes_role_and_parameter_group_status():
+    client = _client("docdb")
+    with Stubber(client) as stub:
+        stub.add_response("describe_db_instances", {"DBInstances": [
+            {"DBInstanceIdentifier": "a-1", "DBInstanceClass": "db.r6g.large"},
+            {"DBInstanceIdentifier": "a-2", "DBInstanceClass": "db.r6g.large"},
+            {"DBInstanceIdentifier": "a-3", "DBInstanceClass": "db.r6g.large"},
+        ]}, {"Filters": [{"Name": "db-cluster-id", "Values": ["a"]}]})
+        stub.add_response("describe_db_clusters", {"DBClusters": [{
+            "DBClusterIdentifier": "a",
+            "DBClusterMembers": [
+                {"DBInstanceIdentifier": "a-1", "IsClusterWriter": True,
+                 "DBClusterParameterGroupStatus": "in-sync"},
+                {"DBInstanceIdentifier": "a-2", "IsClusterWriter": False,
+                 "DBClusterParameterGroupStatus": "pending-reboot"},
+            ],
+        }]}, {"DBClusterIdentifier": "a"})
+        instances = list_instances(FakeSession({"docdb": client}), "a")
+    assert [(i["role"], i["parameter_group_status"]) for i in instances] == [
+        ("Writer", "in-sync"), ("Reader", "pending-reboot"), ("Unknown", "—"),
+    ]

@@ -97,7 +97,7 @@ def _header_lines(table: DataTable) -> list[str]:
 
 
 def _cost_cells(table: DataTable) -> dict[str, list[str]]:
-    return {str(table.get_row_at(i)[0]): str(table.get_row_at(i)[8]).split()
+    return {str(table.get_row_at(i)[0]): str(table.get_row_at(i)[9]).split()
             for i in range(table.row_count)}
 
 
@@ -136,7 +136,7 @@ def test_p_asks_first_and_no_is_default(monkeypatch):
         await app.workers.wait_for_complete()
         table = app.screen.query_one("#cluster-table", DataTable)
         assert calls == []
-        assert len(table.columns) == 8 and table.header_height == 1
+        assert len(table.columns) == 9 and table.header_height == 1
 
     run_app(test)
 
@@ -149,19 +149,19 @@ def test_yes_adds_cost_columns_under_one_banner(monkeypatch):
         await _confirm_and_wait(app, pilot)
         assert len(calls) == 1
         table = app.screen.query_one("#cluster-table", DataTable)
-        assert table.header_height == 2 and len(table.columns) == 9
+        assert table.header_height == 2 and len(table.columns) == 10
         top, bottom = _header_lines(table)
         # every column name is on the second header line, in order
         names = ["Cluster ID", "Type", "Status", "Engine", "Instances", "Storage (GB)",
-                 "Storage Type", "Parameter Group", "Instance", "Storage", "IO", "Backup",
-                 "Total"]
+                 "Storage Type", "Parameter Group", "PG Status", "Instance", "Storage", "IO",
+                 "Backup", "Total"]
         position = 0
         for name in names:
             position = bottom.index(name, position) + len(name)
         # the banner spans exactly the cost column's content
         columns = list(table.columns.values())
-        cost_left = sum(c.get_render_width(table) for c in columns[:8]) + table.cell_padding
-        cost_width = columns[8].content_width
+        cost_left = sum(c.get_render_width(table) for c in columns[:9]) + table.cell_padding
+        cost_width = columns[9].content_width
         assert top[:cost_left].strip() == ""
         assert top[cost_left] == "─" and len(top.rstrip()) == cost_left + cost_width
         assert BANNER in top
@@ -215,7 +215,7 @@ def test_estimate_failure_is_reported(monkeypatch):
         await pilot.press("enter")
         await pilot.pause()
         table = app.screen.query_one("#cluster-table", DataTable)
-        assert len(table.columns) == 8
+        assert len(table.columns) == 9
         # a failed run can be retried
         await pilot.press("p")
         await pilot.pause()

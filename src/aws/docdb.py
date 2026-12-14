@@ -7,6 +7,23 @@ from typing import Any, Optional
 import boto3
 
 
+IN_SYNC = "in-sync"
+
+
+def cluster_parameter_group_status(members: list[dict[str, Any]]) -> str:
+    """One cluster parameter group status from its members' statuses.
+
+    "in-sync" only when every instance is; otherwise the out-of-sync statuses
+    (e.g. "pending-reboot"). "—" when the cluster has no instances.
+    """
+    statuses = {m["DBClusterParameterGroupStatus"] for m in members
+                if m.get("DBClusterParameterGroupStatus")}
+    if not statuses:
+        return "—"
+    pending = sorted(statuses - {IN_SYNC})
+    return ", ".join(pending) if pending else IN_SYNC
+
+
 def list_clusters(session: boto3.Session) -> list[dict[str, Any]]:
     client = session.client("docdb")
     clusters = []
@@ -22,6 +39,9 @@ def list_clusters(session: boto3.Session) -> list[dict[str, Any]]:
                 "instance_count": len(cluster.get("DBClusterMembers", [])),
                 "storage_type": cluster.get("StorageType", "standard"),
                 "parameter_group": cluster.get("DBClusterParameterGroup", ""),
+                "parameter_group_status": cluster_parameter_group_status(
+                    cluster.get("DBClusterMembers", [])
+                ),
                 "serverless_min_dcu": cluster.get(
                     "ServerlessV2ScalingConfiguration", {}
                 ).get("MinCapacity"),
@@ -48,14 +68,6 @@ def get_cluster_detail(session: boto3.Session, cluster_id: str) -> dict[str, Any
     response = client.describe_db_clusters(DBClusterIdentifier=cluster_id)
     cluster = response["DBClusters"][0]
 
-    param_group = cluster.get("DBClusterParameterGroup", "")
-    param_group_status = "unknown"
-    for member in cluster.get("DBClusterMembers", []):
-        statuses = member.get("DBClusterParameterGroupStatus", "")
-        if statuses:
-            param_group_status = statuses
-            break
-
     # only present on clusters configured for serverless instances
     scaling = cluster.get("ServerlessV2ScalingConfiguration", {})
     return {
@@ -69,8 +81,10 @@ def get_cluster_detail(session: boto3.Session, cluster_id: str) -> dict[str, Any
         "engine_version": cluster.get("EngineVersion", ""),
         "instance_count": len(cluster.get("DBClusterMembers", [])),
         "storage_type": cluster.get("StorageType", "standard"),
-        "parameter_group": param_group,
-        "parameter_group_status": param_group_status,
+        "parameter_group": cluster.get("DBClusterParameterGroup", ""),
+        "parameter_group_status": cluster_parameter_group_status(
+            cluster.get("DBClusterMembers", [])
+        ),
         "endpoint": cluster.get("Endpoint", ""),
         "reader_endpoint": cluster.get("ReaderEndpoint", ""),
         "port": cluster.get("Port", 27017),
@@ -85,9 +99,6 @@ def list_instances(session: boto3.Session, cluster_id: str) -> list[dict[str, An
         Filters=[{"Name": "db-cluster-id", "Values": [cluster_id]}]
     ):
         for inst in page["DBInstances"]:
-            is_writer = False
-            # Check cluster membership to determine role
-            cluster_resp = inst.get("DBClusterIdentifier", "")
             instances.append({
                 "id": inst["DBInstanceIdentifier"],
                 "status": inst.get("DBInstanceStatus", "unknown"),
@@ -96,15 +107,20 @@ def list_instances(session: boto3.Session, cluster_id: str) -> list[dict[str, An
                 "region": session.region_name or "",
             })
 
-    # Determine roles from cluster membership
+    # role and parameter group status come from cluster membership
     cluster_resp = client.describe_db_clusters(DBClusterIdentifier=cluster_id)
-    members = cluster_resp["DBClusters"][0].get("DBClusterMembers", [])
-    role_map = {
-        m["DBInstanceIdentifier"]: "Writer" if m.get("IsClusterWriter") else "Reader"
-        for m in members
+    members = {
+        m["DBInstanceIdentifier"]: m
+        for m in cluster_resp["DBClusters"][0].get("DBClusterMembers", [])
     }
     for inst in instances:
-        inst["role"] = role_map.get(inst["id"], "Unknown")
+        member = members.get(inst["id"])
+        if member is None:
+            inst["role"] = "Unknown"
+            inst["parameter_group_status"] = "—"
+        else:
+            inst["role"] = "Writer" if member.get("IsClusterWriter") else "Reader"
+            inst["parameter_group_status"] = member.get("DBClusterParameterGroupStatus") or "—"
 
     return instances
 

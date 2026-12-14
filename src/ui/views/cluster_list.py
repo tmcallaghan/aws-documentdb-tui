@@ -15,7 +15,7 @@ from src.cost import CostEstimate, estimate_all
 from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
 from src.ui.cost_columns import cost_columns
 from src.ui.dialogs import ConfirmDialog, MessageDialog
-from src.ui.status import status_text
+from src.ui.status import parameter_group_status_text, status_text
 from src.utils import format_gb
 
 
@@ -28,6 +28,7 @@ def _elastic_instance_count(detail: dict[str, Any] | None) -> str:
 COLUMNS = (
     "Cluster ID", "Type", "Status", "Engine", "Instances",
     "Storage (GB)", "Storage Type", "Parameter Group",
+    "PG Status",
 )
 
 COST_QUESTION = "Are you sure you want to calculate the estimated monthly cost of every cluster?"
@@ -114,7 +115,7 @@ class ClusterListView(Container):
                     c["id"], "Elastic", status_text(c["status"]), "—",
                     Text(_elastic_instance_count(detail), justify="right"),
                     Text(format_gb(elastic_volumes.get(c["id"])), justify="right"),
-                    "—", "—",
+                    "—", "—", "—",
                 ])
                 continue
             rows.append([
@@ -126,6 +127,7 @@ class ClusterListView(Container):
                 Text(format_gb(volume_sizes.get(c["id"])), justify="right"),
                 c["storage_type"],
                 c["parameter_group"],
+                parameter_group_status_text(c.get("parameter_group_status", "—")),
             ])
 
         if self._estimates:

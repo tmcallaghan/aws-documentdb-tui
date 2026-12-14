@@ -8,12 +8,12 @@ live CloudWatch metrics, start and stop clusters safely, and estimate what each 
 month — all from SSH sessions, jump boxes, or your laptop.
 
 ```
-                                                                                                            ─────────── Estimated Monthly $ ────────────
- Cluster ID     Type            Status     Engine  Instances  Storage (GB)  Storage Type  Parameter Group   Instance  Storage       IO   Backup    Total
- analytics      Elastic         active     —              12         842.5  —             —                    4,625      253        0        0    4,878
- orders-prod    Instance-based  available  8.0.3           3       1,204.7  iopt1         default.docdb8.0     1,330      361        0        5    1,696
- reporting-dev  Instance-based  stopped    5.0.2           1          18.3  standard      default.docdb5.0       202        2        4        0      207
- sessions       Instance-based  starting   8.0.3           2           0.6  iopt1         default.docdb8.0       595        0        0        0      595
+                                                                                                                            ─────────── Estimated Monthly $ ────────────
+ Cluster ID     Type            Status     Engine  Instances  Storage (GB)  Storage Type  Parameter Group   PG Status       Instance  Storage       IO   Backup    Total
+ analytics      Elastic         active     —              12         842.5  —             —                 —                  4,625      253        0        0    4,878
+ orders-prod    Instance-based  available  8.0.3           3       1,204.7  iopt1         default.docdb8.0  in-sync            1,330      361        0        5    1,696
+ reporting-dev  Instance-based  stopped    5.0.2           1          18.3  standard      default.docdb5.0  pending-reboot       202        2        4        0      207
+ sessions       Instance-based  starting   8.0.3           2           0.6  iopt1         default.docdb8.0  in-sync              595        0        0        0      595
 ```
 
 *(Example data. In the app, statuses are color-coded and the cost columns appear after pressing `p`.)*
@@ -21,7 +21,8 @@ month — all from SSH sessions, jump boxes, or your laptop.
 ## Highlights
 
 - **One view of every cluster** — instance-based and elastic clusters together, sorted by name,
-  with status, engine, instance count, storage used, storage type, and parameter group.
+  with status, engine, instance count, storage used, storage type, and parameter group
+  and its status.
 - **Status at a glance** — running clusters, instances, and shards are green, stopped ones red,
   and anything in transition (starting, stopping, modifying, …) yellow.
 - **Instance-level detail** — per-instance CPU, connections, replica lag, read/write IOPS, and
@@ -93,6 +94,7 @@ Other engines that share the same API (Neptune, Aurora) are excluded.
 | Storage (GB) | Latest `VolumeBytesUsed` (last 6 hours) | Sum of each shard's latest `VolumeBytesUsed` (last 14 days, so stopped clusters still show a size) |
 | Storage Type | `standard` or `iopt1` (I/O-Optimized) | — |
 | Parameter Group | Cluster parameter group | — |
+| PG Status | Parameter group status: `in-sync` (green) when every instance is, otherwise the out-of-sync statuses such as `pending-reboot` (yellow); `—` with no instances | — |
 
 Press `Enter` to open a cluster, `p` to add [estimated monthly costs](#estimated-monthly-cost).
 
@@ -108,6 +110,7 @@ Below it, one row per instance:
 | Column | Source |
 |---|---|
 | Instance, Status, Role, Region & AZ, Instance Class | DocumentDB API (Role is Writer or Reader) |
+| PG Status | The instance's cluster parameter group status, e.g. `in-sync` (green) or `pending-reboot` (yellow) |
 | CPU %, Connections, Replica Lag (ms), Read IOPS, Write IOPS | Latest 5-minute CloudWatch average from the last hour |
 | DCU/Util % | Serverless instances only: current DCUs / DCU utilization %, e.g. `5.0/2.0` |
 
@@ -287,7 +290,7 @@ The tool keeps running when an action is denied and shows AWS's error message. W
 - **Colors:** many terminals support 24-bit color but don't advertise it. If colors look off, try
   `export COLORTERM=truecolor` before starting. The tool's colors are chosen to stay distinct in
   16- and 256-color terminals too.
-- **Width:** the cluster list needs about 110 columns, and about 155 once the cost columns are
+- **Width:** the cluster list needs about 125 columns, and about 170 once the cost columns are
   added (more with long cluster names). In a narrower terminal, scroll the table sideways with
   `←` `→`.
 

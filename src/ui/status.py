@@ -28,6 +28,13 @@ def status_text(status: str) -> Text:
     return Text(status, style=status_style(status))
 
 
+def parameter_group_status_text(status: str) -> Text:
+    """Parameter group status: green when in-sync, yellow when pending, plain "—" if none."""
+    if status == "—":
+        return Text(status)
+    return Text(status, style=RUNNING_STYLE if status == "in-sync" else TRANSITIONAL_STYLE)
+
+
 def join_lines(lines: list[str | Text]) -> Text:
     """Join plain strings and styled Text into one multi-line Text."""
     return Text("\n").join(Text(line) if isinstance(line, str) else line for line in lines)
