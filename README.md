@@ -31,8 +31,9 @@ month — all from SSH sessions, jump boxes, or your laptop.
   parameter group of the same family (differences highlighted), and switch the cluster to it.
 - **Elastic cluster detail** — shard configuration and per-shard storage, primary/replica CPU,
   and replica lag.
-- **Safe start/stop** — checks the cluster's *live* status first and asks before acting, with
-  "No" as the default. An opt-in unsafe mode skips the question for when you mean it.
+- **Safe start/stop and reboot** — checks the cluster's or instance's *live* status first and
+  asks before acting, with "No" as the default. An opt-in unsafe mode skips the question for when
+  you mean it.
 - **Estimated monthly cost** — per-cluster instance, storage, I/O, and backup estimates from
   current AWS list prices and 30 days of CloudWatch usage.
 - **Read-friendly anywhere** — colors chosen to stay readable in 16-, 256-, and true-color
@@ -119,7 +120,8 @@ Below it, one row per instance:
 Values show `—` when there's no recent data — for example a stopped cluster, replica lag on the
 writer, or DCUs on a provisioned instance.
 
-Press `p` to [view, compare, and switch the cluster's parameter group](#parameter-groups).
+Press `p` to [view, compare, and switch the cluster's parameter group](#parameter-groups), and
+`e` to [reboot the highlighted instance](#rebooting-instances).
 
 ### Elastic cluster detail
 
@@ -139,6 +141,7 @@ and primary CPU %, replica CPU %, and replica lag (latest 5-minute average from 
 | `r` | Any screen | Refresh |
 | `s` | Any screen | Start a stopped cluster or stop a running one, after confirming |
 | `S` | Any screen | Same as `s`, but skips the confirmation **only in unsafe mode** |
+| `e` | Instance-based cluster detail | Reboot the highlighted instance, after confirming (**in unsafe mode, without confirming**) |
 | `u` | Any screen | Toggle unsafe mode (off at every launch) |
 | `p` | Clusters | Estimate monthly costs, after confirming |
 | `p` | Instance-based cluster detail | View and compare parameter groups |
@@ -170,11 +173,32 @@ transitions.
 ### Unsafe mode
 
 Press `u` to turn on unsafe mode. The header turns red and reads
-`UNSAFE MODE: S starts/stops without confirmation`, and the footer shows `u Unsafe: on`. While
-it's on, capital `S` starts or stops the highlighted cluster without asking. Everything else
-still applies: the live status check, the explanation for statuses that can't be changed, and a
-warning notification confirming what was done. Lowercase `s` always asks, and unsafe mode is off
-every time the tool starts.
+`UNSAFE MODE: S starts/stops and e reboots without confirmation`, and the footer shows
+`u Unsafe: on`. While it's on:
+
+- Capital `S` starts or stops the highlighted cluster without asking. Lowercase `s` always asks.
+- `e` reboots the highlighted instance without asking. There's no separate key for this: in
+  unsafe mode, `e` itself skips the question.
+
+Everything else still applies: the live status check, the explanation for statuses that don't
+allow the action, and a warning notification confirming what was done. Unsafe mode is off every
+time the tool starts.
+
+## Rebooting instances
+
+Press `e` on an instance-based cluster's detail screen to reboot the instance highlighted in the
+instance table (move the highlight with `↑` `↓`). Rebooting restarts the instance's database
+engine, for example to apply parameter group changes. The tool first fetches the instance's
+**current status from AWS**, and then:
+
+| Live status | What happens |
+|---|---|
+| `available` | Asks "Are you sure you want to reboot instance *name*? It is unavailable while it reboots." For the writer, it adds that the cluster can't accept writes until it's back. |
+| Anything else (`rebooting`, `stopped`, `modifying`, …) | Explains why the instance can't be rebooted right now |
+
+The question defaults to **No**; in [unsafe mode](#unsafe-mode) it isn't asked. On "Yes" the tool
+reboots the instance without a forced failover and refreshes the instance table, where the
+instance shows `rebooting` in yellow (press `r` to check again).
 
 ## Parameter groups
 
@@ -201,8 +225,7 @@ with the new group, closes the popup, and refreshes the detail screen. Things to
 - Parameters whose apply method is `pending-reboot` (all static parameters, and many dynamic
   ones) take effect on an instance only after it's rebooted. Until then, the instance's
   **PG Status** shows `pending-reboot` in yellow, and so does the cluster's PG Status on the main
-  screen. This tool can't reboot instances yet; use the console or
-  `aws docdb reboot-db-instance --db-instance-identifier INSTANCE`.
+  screen. Reboot each instance with `e` (see [Rebooting instances](#rebooting-instances)).
 - If AWS rejects the change (for example, because the cluster's current state doesn't allow
   modifications), the tool shows AWS's error, the popup stays open, and the cluster is unchanged.
 
@@ -240,7 +263,7 @@ Things to know:
 
 ## IAM permissions
 
-The full feature set needs the following 14 actions. Amazon DocumentDB instance-based clusters use
+The full feature set needs the following 15 actions. Amazon DocumentDB instance-based clusters use
 the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
 
 ```json
@@ -267,6 +290,14 @@ the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
         "rds:StopDBCluster",
         "docdb-elastic:StartCluster",
         "docdb-elastic:StopCluster"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "RebootInstances",
+      "Effect": "Allow",
+      "Action": [
+        "rds:RebootDBInstance"
       ],
       "Resource": "*"
     },
@@ -303,12 +334,13 @@ the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
 | Action | Used for |
 |---|---|
 | `rds:DescribeDBClusters` | Listing clusters, cluster details, cost estimates, the live status check before start/stop, and the live parameter group lookup on `p` |
-| `rds:DescribeDBInstances` | Instances on the detail screen and in cost estimates |
+| `rds:DescribeDBInstances` | Instances on the detail screen and in cost estimates, and the live status check before a reboot |
 | `docdb-elastic:ListClusters` | Listing elastic clusters |
 | `docdb-elastic:GetCluster` | Elastic instance counts and storage on the cluster list, elastic cluster and shard details, cost estimates, and the live status check before start/stop |
 | `cloudwatch:GetMetricData` | Storage used, instance and shard metrics, and 30-day usage for cost estimates |
 | `rds:StartDBCluster`, `rds:StopDBCluster` | Starting and stopping instance-based clusters |
 | `docdb-elastic:StartCluster`, `docdb-elastic:StopCluster` | Starting and stopping elastic clusters |
+| `rds:RebootDBInstance` | Rebooting instances (`e` on the detail screen) |
 | `rds:DescribeDBClusterParameterGroups` | Listing the parameter groups to compare with |
 | `rds:DescribeDBClusterParameters` | Parameter values in the parameter group popup |
 | `rds:ModifyDBCluster` | Switching a cluster to another parameter group (`a` in the popup) |
@@ -317,10 +349,10 @@ the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
 
 Notes:
 
-- **Read-only use:** omit the `StartStopClusters` and `ChangeParameterGroup` statements.
-  Everything else works, including viewing and comparing parameter groups; `s`/`S` will report
-  that the start or stop wasn't permitted, and `a` in the parameter group popup that the switch
-  wasn't.
+- **Read-only use:** omit the `StartStopClusters`, `RebootInstances`, and `ChangeParameterGroup`
+  statements. Everything else works, including viewing and comparing parameter groups; `s`/`S`
+  will report that the start or stop wasn't permitted, `e` that the reboot wasn't, and `a` in the
+  parameter group popup that the switch wasn't.
 - **Limiting start/stop to specific clusters:** replace `"Resource": "*"` in the
   `StartStopClusters` statement with cluster ARNs —
   `arn:aws:rds:REGION:ACCOUNT_ID:cluster:CLUSTER_NAME` for instance-based clusters and
@@ -328,6 +360,9 @@ Notes:
   other statements at `"*"`: they list and read everything in the region, and
   `docdb-elastic:ListClusters`, `docdb-elastic:ListClusterSnapshots`, and `pricing:GetProducts`
   don't support resource-level permissions at all.
+- **Limiting reboots to specific instances:** replace `"Resource": "*"` in the
+  `RebootInstances` statement with instance ARNs,
+  `arn:aws:rds:REGION:ACCOUNT_ID:db:INSTANCE_NAME`.
 - **Limiting parameter group switches:** `rds:ModifyDBCluster` is authorized against both the
   cluster (`arn:aws:rds:REGION:ACCOUNT_ID:cluster:CLUSTER_NAME`) and the parameter group being
   switched to (`arn:aws:rds:REGION:ACCOUNT_ID:cluster-pg:GROUP_NAME`), so a scoped
@@ -343,11 +378,12 @@ The tool keeps running when an action is denied and shows AWS's error message. W
 | Missing action | Effect |
 |---|---|
 | `rds:DescribeDBClusters` | Instance-based clusters aren't listed (elastic clusters still are), and cost estimates fail. |
-| `rds:DescribeDBInstances` | The instance table on the detail screen is empty, and cost estimates fail. |
+| `rds:DescribeDBInstances` | The instance table on the detail screen is empty (so there's nothing to reboot), and cost estimates fail. |
 | `docdb-elastic:ListClusters` | Elastic clusters aren't listed. Everything else works, including cost estimates for instance-based clusters. |
 | `docdb-elastic:GetCluster` | Elastic clusters are listed without instance or storage numbers, their detail screen shows an error, start/stop can't check their status, and their estimated cost shows `—`. |
 | `cloudwatch:GetMetricData` | Storage and all metrics show `—` (cluster details and instance and shard lists still load), and cost estimates fail. |
 | A start/stop action | `s`/`S` asks as usual, then reports that the start or stop wasn't permitted. |
+| `rds:RebootDBInstance` | `e` asks as usual, then reports that the reboot wasn't permitted. |
 | `rds:DescribeDBClusterParameters` | The parameter group popup shows an error instead of the current group's parameters. |
 | `rds:DescribeDBClusterParameterGroups` | The popup shows the current group's parameters, but there's nothing to compare with or switch to. |
 | `rds:ModifyDBCluster` | `a` asks as usual, then reports that the switch wasn't permitted. |

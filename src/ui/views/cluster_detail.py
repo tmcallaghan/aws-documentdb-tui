@@ -9,7 +9,11 @@ from textual.widgets import DataTable, Static
 
 from src.aws.cloudwatch import get_instance_metrics, get_volume_bytes_used
 from src.aws.docdb import get_cluster_detail, list_instances
-from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
+from src.ui.cluster_actions import (
+    reboot_instance_with_check,
+    skip_confirmation,
+    toggle_cluster_state,
+)
 from src.ui.dialogs import MessageDialog
 from src.ui.parameter_group_dialog import ParameterGroupDialog
 from src.ui.status import label_rows, parameter_group_status_text, status_text
@@ -55,12 +59,15 @@ class ClusterDetailView(Container):
         # "S" skips the confirmation, but only in unsafe mode (otherwise same as "s")
         Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
         Binding("p", "show_parameters", "Parameters"),
+        Binding("e", "reboot_instance", "Reboot instance"),
     ]
 
     def __init__(self, session: boto3.Session, cluster_id: str) -> None:
         super().__init__()
         self.session = session
         self.cluster_id = cluster_id
+        # rows of the instance table, in order
+        self._instances: list[dict] = []
 
     def compose(self) -> ComposeResult:
         yield Static(id="cluster-info")
@@ -127,9 +134,12 @@ class ClusterDetailView(Container):
 
     def _load_instances(self) -> None:
         table = self.query_one("#instance-table", DataTable)
+        cursor_row = table.cursor_row
         table.clear()
+        self._instances = []
         try:
             instances = list_instances(self.session, self.cluster_id)
+            self._instances = instances
             # a CloudWatch failure only loses the metric columns, not the instance list
             try:
                 metrics = get_instance_metrics(self.session, [inst["id"] for inst in instances])
@@ -157,12 +167,25 @@ class ClusterDetailView(Container):
                 )
         except Exception as e:
             self.notify(f"Error loading instances: {e}", severity="error")
+        if table.row_count:
+            table.move_cursor(row=min(cursor_row, table.row_count - 1))
 
     def action_toggle_state(self, unconfirmed: bool = False) -> None:
         cluster = {"type": "instance-based", "id": self.cluster_id}
         toggle_cluster_state(
             self.app, self.session, cluster, self._load_data,
             confirm=not skip_confirmation(self.app, unconfirmed),
+        )
+
+    def action_reboot_instance(self) -> None:
+        table = self.query_one("#instance-table", DataTable)
+        if not 0 <= table.cursor_row < len(self._instances):
+            self.notify("No instance to reboot")
+            return
+        reboot_instance_with_check(
+            self.app, self.session, self._instances[table.cursor_row], self._load_instances,
+            # unsafe mode skips the question for "e" itself (there's no separate "E")
+            confirm=not skip_confirmation(self.app, True),
         )
 
     def action_show_parameters(self) -> None:

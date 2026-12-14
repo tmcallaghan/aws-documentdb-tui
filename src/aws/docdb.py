@@ -218,6 +218,18 @@ def stop_cluster(session: boto3.Session, cluster: dict[str, Any]) -> None:
         session.client("docdb").stop_db_cluster(DBClusterIdentifier=cluster["id"])
 
 
+def get_instance_status(session: boto3.Session, instance_id: str) -> str:
+    """Fetch the current status of an instance from AWS."""
+    client = session.client("docdb")
+    response = client.describe_db_instances(DBInstanceIdentifier=instance_id)
+    return response["DBInstances"][0].get("DBInstanceStatus", "unknown")
+
+
+def reboot_instance(session: boto3.Session, instance_id: str) -> None:
+    """Reboot an available instance (no forced failover)."""
+    session.client("docdb").reboot_db_instance(DBInstanceIdentifier=instance_id)
+
+
 def count_elastic_manual_snapshots(session: boto3.Session) -> dict[str, int]:
     """Map elastic cluster ARN -> number of manual snapshots."""
     client = session.client("docdb-elastic")

@@ -82,7 +82,7 @@ class ElasticClusterDetailScreen(Screen):
         self.app.pop_screen()
 
 
-UNSAFE_SUBTITLE = "UNSAFE MODE: S starts/stops without confirmation"
+UNSAFE_SUBTITLE = "UNSAFE MODE: S starts/stops and e reboots without confirmation"
 
 
 class DocDBApp(App):
@@ -120,7 +120,8 @@ class DocDBApp(App):
         self.set_class(enabled, "-unsafe")
         self.sub_title = UNSAFE_SUBTITLE if enabled else ""
         self.refresh_bindings()
-        self.notify("Unsafe mode on: S skips the start/stop confirmation" if enabled
+        self.notify("Unsafe mode on: S skips the start/stop confirmation and e the reboot "
+                    "confirmation" if enabled
                     else "Unsafe mode off", severity="warning" if enabled else "information")
 
     def on_mount(self) -> None:
