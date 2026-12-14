@@ -73,6 +73,8 @@ def get_cluster_detail(session: boto3.Session, cluster_id: str) -> dict[str, Any
     return {
         "id": cluster["DBClusterIdentifier"],
         "arn": cluster.get("DBClusterArn", ""),
+        # the API is regional: the cluster is in the session's region
+        "region": session.region_name or "",
         "backup_retention": cluster.get("BackupRetentionPeriod"),
         "create_time": cluster.get("ClusterCreateTime"),
         "serverless_min_dcu": scaling.get("MinCapacity"),
@@ -104,7 +106,6 @@ def list_instances(session: boto3.Session, cluster_id: str) -> list[dict[str, An
                 "status": inst.get("DBInstanceStatus", "unknown"),
                 "instance_class": inst.get("DBInstanceClass", ""),
                 "az": inst.get("AvailabilityZone", ""),
-                "region": session.region_name or "",
             })
 
     # role and parameter group status come from cluster membership
@@ -172,6 +173,8 @@ def get_elastic_cluster_detail(session: boto3.Session, cluster_arn: str) -> dict
         "arn": cluster["clusterArn"],
         # CloudWatch identifies elastic clusters by the ID at the end of the ARN
         "resource_id": cluster["clusterArn"].rsplit("/", 1)[-1],
+        # the API is regional: the cluster is in the session's region
+        "region": session.region_name or "",
         "status": cluster.get("status", "unknown").lower(),
         "endpoint": cluster.get("clusterEndpoint", ""),
         "port": 27017,

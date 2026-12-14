@@ -104,15 +104,15 @@ Press `Enter` to open a cluster, `p` to add [estimated monthly costs](#estimated
 ### Instance-based cluster detail
 
 An info panel (alphabetical): ARN, backup retention, cluster name, created time (UTC), endpoint,
-engine, instance count, parameter group and its status, reader endpoint, serverless DCU range
-(when the cluster has a serverless scaling configuration), status, storage used, storage type,
-and type.
+engine, instance count, parameter group and its status, reader endpoint, region, serverless DCU
+range (when the cluster has a serverless scaling configuration), status, storage used, storage
+type, and type.
 
 Below it, one row per instance:
 
 | Column | Source |
 |---|---|
-| Instance, Status, Role, Region & AZ, Instance Class | DocumentDB API (Role is Writer or Reader) |
+| Instance, Status, Role, AZ, Instance Class | DocumentDB API (Role is Writer or Reader; AZ is the instance's Availability Zone, e.g. `us-east-1c`) |
 | PG Status | The instance's cluster parameter group status, e.g. `in-sync` (green) or `pending-reboot` (yellow) |
 | CPU %, Connections, Replica Lag (ms), Read IOPS, Write IOPS | Latest 5-minute CloudWatch average from the last hour |
 | DCU/Util % | Serverless instances only: current DCUs / DCU utilization %, e.g. `5.0/2.0` |
@@ -126,10 +126,12 @@ Press `p` to [view, compare, and switch the cluster's parameter group](#paramete
 ### Elastic cluster detail
 
 An info panel (alphabetical): ARN, backup retention, cluster name, created time (UTC), endpoint,
-instances per shard, shard capacity (vCPUs), shard count, status, and type.
+instances per shard, region, shard capacity (vCPUs), shard count, status, and type.
 
 Below it, one row per shard: shard ID, status, storage (latest value from the last 14 days),
 and primary CPU %, replica CPU %, and replica lag (latest 5-minute average from the last hour).
+There's no AZ column: the elastic cluster API and its CloudWatch metrics don't say which
+Availability Zone a shard or its instances are in.
 
 ## Keys
 

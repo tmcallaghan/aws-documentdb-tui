@@ -55,9 +55,9 @@ def test_reboot_question_warns_about_the_writer():
 
 
 INSTANCES = [
-    {"id": "alpha-1", "status": "available", "role": "Writer", "az": "a", "region": "r",
+    {"id": "alpha-1", "status": "available", "role": "Writer", "az": "a",
      "instance_class": "db.r6g.large", "parameter_group_status": "pending-reboot"},
-    {"id": "alpha-2", "status": "available", "role": "Reader", "az": "b", "region": "r",
+    {"id": "alpha-2", "status": "available", "role": "Reader", "az": "b",
      "instance_class": "db.r6g.large", "parameter_group_status": "pending-reboot"},
 ]
 

@@ -102,6 +102,7 @@ def test_get_elastic_cluster_detail():
         detail = get_elastic_cluster_detail(FakeSession({"docdb-elastic": client}), ARN)
     assert detail["id"] == "e1"
     assert detail["resource_id"] == "abc"
+    assert detail["region"] == "us-east-1"
     assert detail["create_time"] == datetime(2026, 1, 1, 0, 0, 0, 277000, tzinfo=timezone.utc)
     assert detail["status"] == "active"
     assert {s["status"] for s in detail["shards"]} == {"active"}
@@ -128,6 +129,7 @@ def test_get_cluster_detail_includes_arn_backup_created_and_scaling():
         detail = get_cluster_detail(session, "prod")
         provisioned = get_cluster_detail(session, "prov")
     assert detail["arn"] == arn
+    assert detail["region"] == "us-east-1"
     assert detail["backup_retention"] == 7
     assert detail["create_time"] == created
     assert (detail["serverless_min_dcu"], detail["serverless_max_dcu"]) == (0.5, 64.0)

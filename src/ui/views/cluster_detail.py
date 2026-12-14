@@ -77,7 +77,7 @@ class ClusterDetailView(Container):
     def on_mount(self) -> None:
         table = self.query_one("#instance-table", DataTable)
         table.add_columns(
-            "Instance", "Status", "Role", "Region & AZ", "Instance Class",
+            "Instance", "Status", "Role", "AZ", "Instance Class",
             "PG Status", "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
             "DCU/Util %",
         )
@@ -109,6 +109,7 @@ class ClusterDetailView(Container):
             rows = [
                 ("Cluster", detail["id"]),
                 ("Type", "Instance-based"),
+                ("Region", detail["region"] or "—"),
                 ("Status", status_text(detail["status"])),
                 ("Engine", detail["engine_version"]),
                 ("Storage Type", detail["storage_type"]),
@@ -149,13 +150,12 @@ class ClusterDetailView(Container):
 
             for inst in instances:
                 m = metrics.get(inst["id"], {})
-                region_az = f"{inst['region']}/{inst['az']}" if inst["region"] else inst["az"]
 
                 table.add_row(
                     inst["id"],
                     status_text(inst["status"]),
                     inst["role"],
-                    region_az,
+                    inst["az"] or "—",
                     inst["instance_class"],
                     parameter_group_status_text(inst.get("parameter_group_status", "—")),
                     Text(format_number(m.get("cpu_percent")), justify="right"),

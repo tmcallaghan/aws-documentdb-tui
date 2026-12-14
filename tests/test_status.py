@@ -123,11 +123,11 @@ def test_rendered_colors_including_cursor_row_instances_and_shards(monkeypatch):
     monkeypatch.setattr(cluster_list, "list_clusters", mixed)
     monkeypatch.setattr(cluster_detail, "list_instances", lambda s, cid: [
         {"id": "i-1", "status": "rebooting", "role": "Writer", "az": "a",
-         "region": "r", "instance_class": "db.r6g.large"},
+         "instance_class": "db.r6g.large"},
         {"id": "i-2", "status": "available", "role": "Reader", "az": "b",
-         "region": "r", "instance_class": "db.r6g.large"},
+         "instance_class": "db.r6g.large"},
         {"id": "i-3", "status": "stopped", "role": "Reader", "az": "c",
-         "region": "r", "instance_class": "db.r6g.large"},
+         "instance_class": "db.r6g.large"},
     ])
     from src.ui.views import elastic_cluster_detail
     from tests.test_cluster_views import ELASTIC_DETAIL

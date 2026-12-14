@@ -16,6 +16,7 @@ ELASTIC_DETAIL = {
     "id": "beta-elastic",
     "arn": "arn:elastic/beta",
     "resource_id": "beta",
+    "region": "us-east-1",
     "status": "active",
     "endpoint": "beta.docdb-elastic.amazonaws.com",
     "port": 27017,
@@ -87,6 +88,7 @@ def _patch_aws(monkeypatch, elastic_error: Exception | None = None):
         "parameter_group_status": "in-sync", "endpoint": "e", "reader_endpoint": "r",
         "port": 27017,
         "arn": f"arn:aws:rds:us-east-1:123456789012:cluster:{cid}",
+        "region": "us-east-1",
         "backup_retention": 7,
         "create_time": datetime(2026, 7, 10, 15, 13, 3, 475000, tzinfo=timezone.utc),
         "serverless_min_dcu": 4.0, "serverless_max_dcu": 256.0,
@@ -171,7 +173,7 @@ def test_selecting_elastic_cluster_opens_elastic_detail(monkeypatch):
             lines = info.splitlines()
             assert [re.split(r"\s{2,}", line.strip())[0] for line in lines] == [
                 "ARN", "Backup Retention", "Cluster", "Created", "Endpoint", "Engine",
-                "Instances", "Parameter Group", "Reader Endpoint", "Serverless DCU",
+                "Instances", "Parameter Group", "Reader Endpoint", "Region", "Serverless DCU",
                 "Status", "Storage (GB)", "Storage Type", "Type",
             ]
             assert "  Backup Retention    7 day(s)" in lines
@@ -179,6 +181,7 @@ def test_selecting_elastic_cluster_opens_elastic_detail(monkeypatch):
             assert "  Serverless DCU      min 4 / max 256" in lines
             assert lines[0] == "  ARN                 arn:aws:rds:us-east-1:123456789012:cluster:alpha"
             assert "  Type                Instance-based" in lines
+            assert "  Region              us-east-1" in lines
             assert "  Parameter Group     pg (in-sync)" in lines
 
     asyncio.run(run())
@@ -221,9 +224,10 @@ def test_format_elastic_detail_shows_only_selected_fields_sorted():
     lines = format_elastic_detail(ELASTIC_DETAIL).plain.splitlines()
     assert [re.split(r"\s{2,}", line.strip())[0] for line in lines] == [
         "ARN", "Backup Retention", "Cluster", "Created", "Endpoint",
-        "Instances/Shard", "Shard Capacity", "Shards", "Status", "Type",
+        "Instances/Shard", "Region", "Shard Capacity", "Shards", "Status", "Type",
     ]
     assert "  Backup Retention    7 day(s)" in lines
+    assert "  Region              us-east-1" in lines
 
 
 def test_format_elastic_detail_handles_missing_values():
@@ -274,10 +278,10 @@ def test_instance_table_new_columns_and_provisioned_cluster(monkeypatch):
     })
     monkeypatch.setattr(cluster_detail, "list_instances", lambda s, cid: [
         {"id": "w", "status": "available", "role": "Writer", "az": "a",
-         "region": "r", "instance_class": "db.serverless",
+         "instance_class": "db.serverless",
          "parameter_group_status": "in-sync"},
         {"id": "rr", "status": "available", "role": "Reader", "az": "b",
-         "region": "r", "instance_class": "db.r6g.large",
+         "instance_class": "db.r6g.large",
          "parameter_group_status": "pending-reboot"},
     ])
     monkeypatch.setattr(cluster_detail, "get_instance_metrics", lambda s, ids: {
@@ -294,6 +298,8 @@ def test_instance_table_new_columns_and_provisioned_cluster(monkeypatch):
             await pilot.press("enter")
             await pilot.pause()
             table = app.screen.query_one("#instance-table", DataTable)
+            assert [str(c.label) for c in table.columns.values()][:5] == [
+                "Instance", "Status", "Role", "AZ", "Instance Class"]
             assert [str(c.label) for c in table.columns.values()][5:] == [
                 "PG Status", "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
                 "DCU/Util %",
@@ -316,7 +322,7 @@ def test_cloudwatch_failure_keeps_cluster_details_and_instances(monkeypatch, fai
     _patch_aws(monkeypatch)
     monkeypatch.setattr(cluster_detail, "list_instances", lambda s, cid: [
         {"id": "alpha-1", "status": "available", "role": "Writer", "az": "a",
-         "region": "r", "instance_class": "db.r6g.large"},
+         "instance_class": "db.r6g.large"},
     ])
     monkeypatch.setattr(cluster_detail, "get_instance_metrics",
                         lambda s, ids: {"alpha-1": {"cpu_percent": 12.5}})
@@ -339,7 +345,7 @@ def test_cloudwatch_failure_keeps_cluster_details_and_instances(monkeypatch, fai
 
             rows = _row_values(app.screen.query_one("#instance-table", DataTable))
             assert [r[:5] for r in rows] == [
-                ["alpha-1", "available", "Writer", "r/a", "db.r6g.large"]]
+                ["alpha-1", "available", "Writer", "a", "db.r6g.large"]]
             assert rows[0][5] == "—"  # no parameter group status given
             cpu = "—" if failing in ("instances", "both") else "12.5"
             assert rows[0][6] == cpu

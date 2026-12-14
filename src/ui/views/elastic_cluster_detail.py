@@ -33,6 +33,7 @@ def format_elastic_detail(detail: dict[str, Any]) -> Text:
     rows = [
         ("Cluster", detail["id"]),
         ("Type", "Elastic"),
+        ("Region", detail["region"]),
         ("Status", status_text(detail["status"])),
         ("Endpoint", endpoint),
         ("Shards", detail["shard_count"]),
