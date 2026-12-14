@@ -10,6 +10,8 @@ from textual.widgets import DataTable, Static
 from src.aws.cloudwatch import get_instance_metrics, get_volume_bytes_used
 from src.aws.docdb import get_cluster_detail, list_instances
 from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
+from src.ui.dialogs import MessageDialog
+from src.ui.parameter_group_dialog import ParameterGroupDialog
 from src.ui.status import label_rows, parameter_group_status_text, status_text
 from src.utils import format_datetime, format_gb, format_number
 
@@ -52,6 +54,7 @@ class ClusterDetailView(Container):
         Binding("s", "toggle_state", "Start/Stop"),
         # "S" skips the confirmation, but only in unsafe mode (otherwise same as "s")
         Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
+        Binding("p", "show_parameters", "Parameters"),
     ]
 
     def __init__(self, session: boto3.Session, cluster_id: str) -> None:
@@ -161,6 +164,25 @@ class ClusterDetailView(Container):
             self.app, self.session, cluster, self._load_data,
             confirm=not skip_confirmation(self.app, unconfirmed),
         )
+
+    def action_show_parameters(self) -> None:
+        # look the group up live so a change made elsewhere isn't missed
+        try:
+            group = get_cluster_detail(self.session, self.cluster_id)["parameter_group"]
+        except Exception as e:
+            self.app.push_screen(MessageDialog(
+                f"Could not look up the parameter group of cluster {self.cluster_id}: {e}"))
+            return
+        if not group:
+            self.app.push_screen(MessageDialog(
+                f"Cluster {self.cluster_id} has no cluster parameter group."))
+            return
+
+        def on_close(changed: bool | None) -> None:
+            if changed:
+                self._load_data()
+
+        self.app.push_screen(ParameterGroupDialog(self.session, self.cluster_id, group), on_close)
 
     def action_refresh(self) -> None:
         self._load_data()

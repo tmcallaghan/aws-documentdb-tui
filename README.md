@@ -27,6 +27,8 @@ month — all from SSH sessions, jump boxes, or your laptop.
   and anything in transition (starting, stopping, modifying, …) yellow.
 - **Instance-level detail** — per-instance CPU, connections, replica lag, read/write IOPS, and
   serverless capacity, plus cluster endpoints, ARN, backup retention, and serverless scaling.
+- **Parameter groups** — view a cluster's parameters, compare them side by side with any other
+  parameter group of the same family (differences highlighted), and switch the cluster to it.
 - **Elastic cluster detail** — shard configuration and per-shard storage, primary/replica CPU,
   and replica lag.
 - **Safe start/stop** — checks the cluster's *live* status first and asks before acting, with
@@ -117,6 +119,8 @@ Below it, one row per instance:
 Values show `—` when there's no recent data — for example a stopped cluster, replica lag on the
 writer, or DCUs on a provisioned instance.
 
+Press `p` to [view, compare, and switch the cluster's parameter group](#parameter-groups).
+
 ### Elastic cluster detail
 
 An info panel (alphabetical): ARN, backup retention, cluster name, created time (UTC), endpoint,
@@ -137,6 +141,10 @@ and primary CPU %, replica CPU %, and replica lag (latest 5-minute average from 
 | `S` | Any screen | Same as `s`, but skips the confirmation **only in unsafe mode** |
 | `u` | Any screen | Toggle unsafe mode (off at every launch) |
 | `p` | Clusters | Estimate monthly costs, after confirming |
+| `p` | Instance-based cluster detail | View and compare parameter groups |
+| `c` | Parameter group popup | Pick another parameter group to compare with (`Enter` compares) |
+| `a` | Parameter group popup | Switch the cluster to the compared group, after confirming |
+| `Esc` | Parameter group popup | Stop comparing; with no comparison showing, close the popup |
 | `q` | Clusters | Quit |
 
 In confirmation dialogs: `y` = Yes, `n` or `Esc` = No, `←` `→` move between the buttons, and
@@ -167,6 +175,38 @@ it's on, capital `S` starts or stops the highlighted cluster without asking. Eve
 still applies: the live status check, the explanation for statuses that can't be changed, and a
 warning notification confirming what was done. Lowercase `s` always asks, and unsafe mode is off
 every time the tool starts.
+
+## Parameter groups
+
+Press `p` on an instance-based cluster's detail screen. The tool looks up the cluster's current
+cluster parameter group live from AWS and opens a popup listing its parameters, sorted by name,
+with their values (`—` when the group sets no value).
+
+**Comparing.** Press `c` to pick a parameter group to compare with. A list pops up with every
+other parameter group in the region that the cluster can use, meaning the ones in the same family
+as its current group (for example `docdb8.0`), sorted by name. Scroll with `↑` `↓` and press
+`Enter` on one to add its values as a second column. Parameters whose values differ are
+highlighted in yellow in both columns, and the line below the table counts them, e.g.
+`1 of 10 parameters differ`. Press `c` again to compare with a different group.
+
+`Esc` in the list cancels it, and `Esc` while comparing stops comparing. Either way, you're back
+to just the current group's parameters.
+
+**Switching.** Press `a` to switch the cluster to the compared group. The tool asks first, with
+"No" as the default (unsafe mode doesn't skip this question). On "Yes" it calls `ModifyDBCluster`
+with the new group, closes the popup, and refreshes the detail screen. Things to know:
+
+- The change is made right away. The tool doesn't set `ApplyImmediately`, so any other
+  modifications waiting for the cluster's maintenance window stay there.
+- Parameters whose apply method is `pending-reboot` (all static parameters, and many dynamic
+  ones) take effect on an instance only after it's rebooted. Until then, the instance's
+  **PG Status** shows `pending-reboot` in yellow, and so does the cluster's PG Status on the main
+  screen. This tool can't reboot instances yet; use the console or
+  `aws docdb reboot-db-instance --db-instance-identifier INSTANCE`.
+- If AWS rejects the change (for example, because the cluster's current state doesn't allow
+  modifications), the tool shows AWS's error, the popup stays open, and the cluster is unchanged.
+
+With no comparison showing, `Esc` closes the popup without changing anything.
 
 ## Estimated monthly cost
 
@@ -200,7 +240,7 @@ Things to know:
 
 ## IAM permissions
 
-The full feature set needs the following 11 actions. Amazon DocumentDB instance-based clusters use
+The full feature set needs the following 14 actions. Amazon DocumentDB instance-based clusters use
 the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
 
 ```json
@@ -231,6 +271,23 @@ the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
       "Resource": "*"
     },
     {
+      "Sid": "ViewParameterGroups",
+      "Effect": "Allow",
+      "Action": [
+        "rds:DescribeDBClusterParameterGroups",
+        "rds:DescribeDBClusterParameters"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ChangeParameterGroup",
+      "Effect": "Allow",
+      "Action": [
+        "rds:ModifyDBCluster"
+      ],
+      "Resource": "*"
+    },
+    {
       "Sid": "EstimateMonthlyCosts",
       "Effect": "Allow",
       "Action": [
@@ -245,20 +302,25 @@ the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
 
 | Action | Used for |
 |---|---|
-| `rds:DescribeDBClusters` | Listing clusters, cluster details, cost estimates, and the live status check before start/stop |
+| `rds:DescribeDBClusters` | Listing clusters, cluster details, cost estimates, the live status check before start/stop, and the live parameter group lookup on `p` |
 | `rds:DescribeDBInstances` | Instances on the detail screen and in cost estimates |
 | `docdb-elastic:ListClusters` | Listing elastic clusters |
 | `docdb-elastic:GetCluster` | Elastic instance counts and storage on the cluster list, elastic cluster and shard details, cost estimates, and the live status check before start/stop |
 | `cloudwatch:GetMetricData` | Storage used, instance and shard metrics, and 30-day usage for cost estimates |
 | `rds:StartDBCluster`, `rds:StopDBCluster` | Starting and stopping instance-based clusters |
 | `docdb-elastic:StartCluster`, `docdb-elastic:StopCluster` | Starting and stopping elastic clusters |
+| `rds:DescribeDBClusterParameterGroups` | Listing the parameter groups to compare with |
+| `rds:DescribeDBClusterParameters` | Parameter values in the parameter group popup |
+| `rds:ModifyDBCluster` | Switching a cluster to another parameter group (`a` in the popup) |
 | `pricing:GetProducts` | Current list prices for cost estimates |
 | `docdb-elastic:ListClusterSnapshots` | Counting elastic manual snapshots for backup cost estimates |
 
 Notes:
 
-- **Read-only use:** omit the `StartStopClusters` statement. Everything else works; `s`/`S` will
-  report that the start or stop wasn't permitted.
+- **Read-only use:** omit the `StartStopClusters` and `ChangeParameterGroup` statements.
+  Everything else works, including viewing and comparing parameter groups; `s`/`S` will report
+  that the start or stop wasn't permitted, and `a` in the parameter group popup that the switch
+  wasn't.
 - **Limiting start/stop to specific clusters:** replace `"Resource": "*"` in the
   `StartStopClusters` statement with cluster ARNs —
   `arn:aws:rds:REGION:ACCOUNT_ID:cluster:CLUSTER_NAME` for instance-based clusters and
@@ -266,6 +328,10 @@ Notes:
   other statements at `"*"`: they list and read everything in the region, and
   `docdb-elastic:ListClusters`, `docdb-elastic:ListClusterSnapshots`, and `pricing:GetProducts`
   don't support resource-level permissions at all.
+- **Limiting parameter group switches:** `rds:ModifyDBCluster` is authorized against both the
+  cluster (`arn:aws:rds:REGION:ACCOUNT_ID:cluster:CLUSTER_NAME`) and the parameter group being
+  switched to (`arn:aws:rds:REGION:ACCOUNT_ID:cluster-pg:GROUP_NAME`), so a scoped
+  `ChangeParameterGroup` statement must list both.
 - **The Price List API is always called in `us-east-1`**, whichever region you're viewing (it
   serves prices for every region). If a service control policy restricts which regions you can
   call, allow `pricing:GetProducts` in `us-east-1`.
@@ -282,7 +348,10 @@ The tool keeps running when an action is denied and shows AWS's error message. W
 | `docdb-elastic:GetCluster` | Elastic clusters are listed without instance or storage numbers, their detail screen shows an error, start/stop can't check their status, and their estimated cost shows `—`. |
 | `cloudwatch:GetMetricData` | Storage and all metrics show `—` (cluster details and instance and shard lists still load), and cost estimates fail. |
 | A start/stop action | `s`/`S` asks as usual, then reports that the start or stop wasn't permitted. |
-| `pricing:GetProducts` | `p` reports that costs can't be estimated. |
+| `rds:DescribeDBClusterParameters` | The parameter group popup shows an error instead of the current group's parameters. |
+| `rds:DescribeDBClusterParameterGroups` | The popup shows the current group's parameters, but there's nothing to compare with or switch to. |
+| `rds:ModifyDBCluster` | `a` asks as usual, then reports that the switch wasn't permitted. |
+| `pricing:GetProducts` | `p` on the cluster list reports that costs can't be estimated. |
 | `docdb-elastic:ListClusterSnapshots` | Elastic clusters' Backup cost shows `—` (and their Total a `*`). Instance-based estimates are unaffected. |
 
 ## Terminal tips
@@ -297,7 +366,8 @@ The tool keeps running when an action is denied and shows AWS's error message. W
 ## Not yet supported
 
 Planned, following the DocumentDB console: creating, modifying, and deleting clusters and
-instances; snapshots; parameter groups; subnet groups; events; security group and encryption
+instances; snapshots; creating, editing, and deleting parameter groups (viewing, comparing, and
+switching a cluster's group are supported); subnet groups; events; security group and encryption
 management; and logs. See the [open issues](https://github.com/tmcallaghan/aws-documentdb-tui/issues)
 for smaller improvements in progress.
 
