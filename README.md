@@ -34,6 +34,8 @@ month — all from SSH sessions, jump boxes, or your laptop.
 - **Safe start/stop and reboot** — checks the cluster's or instance's *live* status first and
   asks before acting, with "No" as the default. An opt-in unsafe mode skips the question for when
   you mean it.
+- **Recent events** — a cluster's or instance's events from the last day, going back up to 14
+  days a day at a time.
 - **Estimated monthly cost** — per-cluster instance, storage, I/O, and backup estimates from
   current AWS list prices and 30 days of CloudWatch usage.
 - **Read-friendly anywhere** — colors chosen to stay readable in 16-, 256-, and true-color
@@ -99,7 +101,8 @@ Other engines that share the same API (Neptune, Aurora) are excluded.
 | Parameter Group | Cluster parameter group | — |
 | PG Status | Parameter group status: `in-sync` (green) when every instance is, otherwise the out-of-sync statuses such as `pending-reboot` (yellow); `—` with no instances | — |
 
-Press `Enter` to open a cluster, `p` to add [estimated monthly costs](#estimated-monthly-cost).
+Press `Enter` to open a cluster, `p` to add [estimated monthly costs](#estimated-monthly-cost), and
+`v` to see the highlighted cluster's [events](#events).
 
 ### Instance-based cluster detail
 
@@ -120,8 +123,9 @@ Below it, one row per instance:
 Values show `—` when there's no recent data — for example a stopped cluster, replica lag on the
 writer, or DCUs on a provisioned instance.
 
-Press `p` to [view, compare, and switch the cluster's parameter group](#parameter-groups), and
-`e` to [reboot the highlighted instance](#rebooting-instances).
+Press `p` to [view, compare, and switch the cluster's parameter group](#parameter-groups), `e` to
+[reboot the highlighted instance](#rebooting-instances), and `v` to see the highlighted
+instance's [events](#events).
 
 ### Elastic cluster detail
 
@@ -131,7 +135,7 @@ instances per shard, region, shard capacity (vCPUs), shard count, status, and ty
 Below it, one row per shard: shard ID, status, storage (latest value from the last 14 days),
 and primary CPU %, replica CPU %, and replica lag (latest 5-minute average from the last hour).
 There's no AZ column: the elastic cluster API and its CloudWatch metrics don't say which
-Availability Zone a shard or its instances are in.
+Availability Zone a shard or its instances are in. There are no [events](#events) either.
 
 ## Keys
 
@@ -150,6 +154,10 @@ Availability Zone a shard or its instances are in.
 | `c` | Parameter group popup | Pick another parameter group to compare with (`Enter` compares) |
 | `a` | Parameter group popup | Switch the cluster to the compared group, after confirming |
 | `Esc` | Parameter group popup | Stop comparing; with no comparison showing, close the popup |
+| `v` | Clusters | Events for the highlighted cluster |
+| `v` | Instance-based cluster detail | Events for the highlighted instance |
+| `+` `-` | Events popup | Look back 24 hours more or less (1 to 14 days) |
+| `Esc` | Events popup | Close it |
 | `q` | Clusters | Quit |
 
 In confirmation dialogs: `y` = Yes, `n` or `Esc` = No, `←` `→` move between the buttons, and
@@ -201,6 +209,24 @@ engine, for example to apply parameter group changes. The tool first fetches the
 The question defaults to **No**; in [unsafe mode](#unsafe-mode) it isn't asked. On "Yes" the tool
 reboots the instance without a forced failover and refreshes the instance table, where the
 instance shows `rebooting` in yellow (press `r` to check again).
+
+## Events
+
+Press `v` to see recent events:
+
+- On the **cluster list**, for the highlighted cluster (for example "DB cluster started" or
+  "Updated to use DBParameterGroup …").
+- On an **instance-based cluster's detail screen**, for the instance highlighted in the instance
+  table (for example "DB instance shutdown" and "DB instance restarted" after a reboot).
+
+A popup lists the events from the **last 24 hours**, newest first, with their time (UTC),
+categories (`—` when AWS gives none), and message. Press `+` to look back 24 hours more and `-`
+for 24 hours less. The list reloads each time, from 1 day up to the 14 days of events that
+Amazon DocumentDB keeps. `Esc` closes the popup.
+
+Events cover instance-based clusters and their instances only. Amazon DocumentDB doesn't record
+events for elastic clusters or their shards, so `v` on an elastic cluster (in the list or on its
+detail screen) just says so.
 
 ## Parameter groups
 
@@ -265,7 +291,7 @@ Things to know:
 
 ## IAM permissions
 
-The full feature set needs the following 15 actions. Amazon DocumentDB instance-based clusters use
+The full feature set needs the following 16 actions. Amazon DocumentDB instance-based clusters use
 the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
 
 ```json
@@ -280,7 +306,8 @@ the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
         "rds:DescribeDBInstances",
         "docdb-elastic:ListClusters",
         "docdb-elastic:GetCluster",
-        "cloudwatch:GetMetricData"
+        "cloudwatch:GetMetricData",
+        "rds:DescribeEvents"
       ],
       "Resource": "*"
     },
@@ -340,6 +367,7 @@ the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
 | `docdb-elastic:ListClusters` | Listing elastic clusters |
 | `docdb-elastic:GetCluster` | Elastic instance counts and storage on the cluster list, elastic cluster and shard details, cost estimates, and the live status check before start/stop |
 | `cloudwatch:GetMetricData` | Storage used, instance and shard metrics, and 30-day usage for cost estimates |
+| `rds:DescribeEvents` | Cluster and instance events (`v`) |
 | `rds:StartDBCluster`, `rds:StopDBCluster` | Starting and stopping instance-based clusters |
 | `docdb-elastic:StartCluster`, `docdb-elastic:StopCluster` | Starting and stopping elastic clusters |
 | `rds:RebootDBInstance` | Rebooting instances (`e` on the detail screen) |
@@ -360,8 +388,8 @@ Notes:
   `arn:aws:rds:REGION:ACCOUNT_ID:cluster:CLUSTER_NAME` for instance-based clusters and
   `arn:aws:docdb-elastic:REGION:ACCOUNT_ID:cluster/CLUSTER_ID` for elastic clusters. Keep the
   other statements at `"*"`: they list and read everything in the region, and
-  `docdb-elastic:ListClusters`, `docdb-elastic:ListClusterSnapshots`, and `pricing:GetProducts`
-  don't support resource-level permissions at all.
+  `docdb-elastic:ListClusters`, `docdb-elastic:ListClusterSnapshots`, `rds:DescribeEvents`, and
+  `pricing:GetProducts` don't support resource-level permissions at all.
 - **Limiting reboots to specific instances:** replace `"Resource": "*"` in the
   `RebootInstances` statement with instance ARNs,
   `arn:aws:rds:REGION:ACCOUNT_ID:db:INSTANCE_NAME`.
@@ -384,6 +412,7 @@ The tool keeps running when an action is denied and shows AWS's error message. W
 | `docdb-elastic:ListClusters` | Elastic clusters aren't listed. Everything else works, including cost estimates for instance-based clusters. |
 | `docdb-elastic:GetCluster` | Elastic clusters are listed without instance or storage numbers, their detail screen shows an error, start/stop can't check their status, and their estimated cost shows `—`. |
 | `cloudwatch:GetMetricData` | Storage and all metrics show `—` (cluster details and instance and shard lists still load), and cost estimates fail. |
+| `rds:DescribeEvents` | The events popup shows AWS's error instead of events. |
 | A start/stop action | `s`/`S` asks as usual, then reports that the start or stop wasn't permitted. |
 | `rds:RebootDBInstance` | `e` asks as usual, then reports that the reboot wasn't permitted. |
 | `rds:DescribeDBClusterParameters` | The parameter group popup shows an error instead of the current group's parameters. |
@@ -405,7 +434,7 @@ The tool keeps running when an action is denied and shows AWS's error message. W
 
 Planned, following the DocumentDB console: creating, modifying, and deleting clusters and
 instances; snapshots; creating, editing, and deleting parameter groups (viewing, comparing, and
-switching a cluster's group are supported); subnet groups; events; security group and encryption
+switching a cluster's group are supported); subnet groups; event subscriptions; security group and encryption
 management; and logs. See the [open issues](https://github.com/tmcallaghan/aws-documentdb-tui/issues)
 for smaller improvements in progress.
 

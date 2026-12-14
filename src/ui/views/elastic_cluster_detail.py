@@ -12,6 +12,7 @@ from textual.widgets import DataTable, Static
 from src.aws.cloudwatch import get_elastic_shard_metrics
 from src.aws.docdb import get_elastic_cluster_detail
 from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
+from src.ui.events_dialog import ELASTIC_NO_EVENTS
 from src.ui.status import label_rows, status_text
 from src.utils import format_datetime, format_gb, format_number
 
@@ -74,6 +75,8 @@ class ElasticClusterDetailView(Container):
         Binding("s", "toggle_state", "Start/Stop"),
         # "S" skips the confirmation, but only in unsafe mode (otherwise same as "s")
         Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
+        # "v" shows events elsewhere; here it explains why there are none
+        Binding("v", "show_events", "Events", show=False),
     ]
 
     def __init__(self, session: boto3.Session, cluster_arn: str) -> None:
@@ -132,6 +135,9 @@ class ElasticClusterDetailView(Container):
             self.app, self.session, cluster, self._load_data,
             confirm=not skip_confirmation(self.app, unconfirmed),
         )
+
+    def action_show_events(self) -> None:
+        self.notify(ELASTIC_NO_EVENTS)
 
     def action_refresh(self) -> None:
         self._load_data()

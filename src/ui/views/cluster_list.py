@@ -15,6 +15,7 @@ from src.cost import CostEstimate, estimate_all
 from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
 from src.ui.cost_columns import cost_columns
 from src.ui.dialogs import ConfirmDialog, MessageDialog
+from src.ui.events_dialog import ELASTIC_NO_EVENTS, EventsDialog
 from src.ui.status import parameter_group_status_text, status_text
 from src.utils import format_gb
 
@@ -45,6 +46,7 @@ class ClusterListView(Container):
         # "S" skips the confirmation, but only in unsafe mode (otherwise same as "s")
         Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
         Binding("p", "estimate_costs", "Estimate cost"),
+        Binding("v", "show_events", "Events"),
         Binding("enter", "select_cluster", "Open", show=False),
     ]
 
@@ -174,6 +176,16 @@ class ClusterListView(Container):
                 self.app, self.session, cluster, self._load_data,
                 confirm=not skip_confirmation(self.app, unconfirmed),
             )
+
+    def action_show_events(self) -> None:
+        table = self.query_one("#cluster-table", DataTable)
+        if not 0 <= table.cursor_row < len(self._clusters):
+            return
+        cluster = self._clusters[table.cursor_row]
+        if cluster["type"] == "elastic":
+            self.notify(ELASTIC_NO_EVENTS)
+            return
+        self.app.push_screen(EventsDialog(self.session, "db-cluster", cluster["id"]))
 
     def action_estimate_costs(self) -> None:
         if self._estimating:

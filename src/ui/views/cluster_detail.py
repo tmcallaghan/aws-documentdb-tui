@@ -15,6 +15,7 @@ from src.ui.cluster_actions import (
     toggle_cluster_state,
 )
 from src.ui.dialogs import MessageDialog
+from src.ui.events_dialog import EventsDialog
 from src.ui.parameter_group_dialog import ParameterGroupDialog
 from src.ui.status import label_rows, parameter_group_status_text, status_text
 from src.utils import format_datetime, format_gb, format_number
@@ -60,6 +61,7 @@ class ClusterDetailView(Container):
         Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
         Binding("p", "show_parameters", "Parameters"),
         Binding("e", "reboot_instance", "Reboot instance"),
+        Binding("v", "show_events", "Instance events"),
     ]
 
     def __init__(self, session: boto3.Session, cluster_id: str) -> None:
@@ -187,6 +189,14 @@ class ClusterDetailView(Container):
             # unsafe mode skips the question for "e" itself (there's no separate "E")
             confirm=not skip_confirmation(self.app, True),
         )
+
+    def action_show_events(self) -> None:
+        table = self.query_one("#instance-table", DataTable)
+        if not 0 <= table.cursor_row < len(self._instances):
+            self.notify("No instance to show events for")
+            return
+        instance_id = self._instances[table.cursor_row]["id"]
+        self.app.push_screen(EventsDialog(self.session, "db-instance", instance_id))
 
     def action_show_parameters(self) -> None:
         # look the group up live so a change made elsewhere isn't missed
