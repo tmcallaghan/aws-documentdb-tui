@@ -155,7 +155,7 @@ def test_selecting_elastic_cluster_opens_elastic_detail(monkeypatch):
             assert [r[0] for r in shards] == ["shard-a", "shard-b"]
             shard_table = app.screen.query_one("#shard-table", DataTable)
             assert [str(c.label) for c in shard_table.columns.values()] == [
-                "Shard ID", "Status", "Storage (GB)", "Primary CPU %", "Replica CPU %",
+                "Shard ID ▲", "Status", "Storage (GB)", "Primary CPU %", "Replica CPU %",
                 "Replica Lag (ms)",
             ]
             assert shards[0] == ["shard-a", "active", "1,500.2", "12.3", "5.0", "1,234"]
@@ -299,7 +299,7 @@ def test_instance_table_new_columns_and_provisioned_cluster(monkeypatch):
             await pilot.pause()
             table = app.screen.query_one("#instance-table", DataTable)
             assert [str(c.label) for c in table.columns.values()][:5] == [
-                "Instance", "Status", "Role", "AZ", "Instance Class"]
+                "Instance", "Status", "Role ▲", "AZ", "Instance Class"]
             assert [str(c.label) for c in table.columns.values()][5:] == [
                 "PG Status", "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
                 "DCU/Util %",

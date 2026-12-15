@@ -13,11 +13,27 @@ from src.aws.cloudwatch import get_elastic_volume_bytes_used, get_volume_bytes_u
 from src.aws.docdb import get_elastic_cluster_detail, list_clusters, list_elastic_clusters
 from src.cost import CostEstimate, estimate_all
 from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
-from src.ui.cost_columns import cost_columns
+from src.ui.cost_columns import HEADERS as COST_HEADERS
+from src.ui.cost_columns import cost_columns, cost_values
 from src.ui.dialogs import ConfirmDialog, MessageDialog
 from src.ui.events_dialog import ELASTIC_NO_EVENTS, EventsDialog
+from src.ui.sorting import (
+    SortState,
+    arrow,
+    get_sort_state,
+    natural_key,
+    pick_sort_column,
+    restore_cursor,
+    sort_order,
+    sort_value,
+)
 from src.ui.status import parameter_group_status_text, status_text
 from src.utils import format_gb
+
+
+def _cluster_key(cluster: dict[str, Any]) -> tuple[str, str]:
+    # an elastic and an instance-based cluster may share a name
+    return cluster["type"], cluster["id"]
 
 
 def _elastic_instance_count(detail: dict[str, Any] | None) -> str:
@@ -47,13 +63,17 @@ class ClusterListView(Container):
         Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
         Binding("p", "estimate_costs", "Estimate cost"),
         Binding("v", "show_events", "Events"),
+        Binding("o", "sort", "Sort"),
+        Binding("O,shift+o", "reverse_sort", "Reverse sort", show=False),
         Binding("enter", "select_cluster", "Open", show=False),
     ]
 
     def __init__(self, session: boto3.Session) -> None:
         super().__init__()
         self.session = session
+        # clusters in display order, so a table row index finds its cluster
         self._clusters: list[dict[str, Any]] = []
+        self._rows: list[tuple[dict[str, Any], list[Any], list[Any]]] = []
         # (cluster type, cluster id) -> estimate; empty until "p" is used
         self._estimates: dict[tuple[str, str], CostEstimate] = {}
         self._estimating = False
@@ -70,9 +90,6 @@ class ClusterListView(Container):
         self._load_data()
 
     def _load_data(self) -> None:
-        table = self.query_one("#cluster-table", DataTable)
-        cursor_row = table.cursor_row
-        table.clear(columns=True)
         clusters: list[dict[str, Any]] = []
         try:
             clusters.extend(list_clusters(self.session))
@@ -82,8 +99,7 @@ class ClusterListView(Container):
             clusters.extend(list_elastic_clusters(self.session))
         except Exception as e:
             self.notify(f"Error loading elastic clusters: {e}", severity="error")
-        clusters.sort(key=lambda c: c["id"].lower())
-        self._clusters = clusters
+        clusters.sort(key=lambda c: natural_key(c["id"]))
 
         instance_ids = [c["id"] for c in clusters if c["type"] == "instance-based"]
         try:
@@ -109,18 +125,25 @@ class ClusterListView(Container):
             elastic_volumes = {}
             self.notify(f"Error loading elastic storage metrics: {e}", severity="error")
 
-        rows: list[list[Any]] = []
+        # (cluster, cells, sort keys) per cluster; _show_clusters sorts and shows them
+        self._rows = []
         for c in clusters:
             if c["type"] == "elastic":
                 detail = elastic_details.get(c["id"])
-                rows.append([
+                count = _elastic_instance_count(detail)
+                self._rows.append((c, [
                     c["id"], "Elastic", status_text(c["status"]), "—",
-                    Text(_elastic_instance_count(detail), justify="right"),
+                    Text(count, justify="right"),
                     Text(format_gb(elastic_volumes.get(c["id"])), justify="right"),
                     "—", "—", "—",
-                ])
+                ], [
+                    natural_key(c["id"]), "Elastic", c["status"], None,
+                    None if count == "—" else int(count),
+                    elastic_volumes.get(c["id"]), None, None, None,
+                ]))
                 continue
-            rows.append([
+            pg_status = c.get("parameter_group_status", "—")
+            self._rows.append((c, [
                 c["id"],
                 "Instance-based",
                 status_text(c["status"]),
@@ -129,27 +152,82 @@ class ClusterListView(Container):
                 Text(format_gb(volume_sizes.get(c["id"])), justify="right"),
                 c["storage_type"],
                 c["parameter_group"],
-                parameter_group_status_text(c.get("parameter_group_status", "—")),
-            ])
+                parameter_group_status_text(pg_status),
+            ], [
+                natural_key(c["id"]), "Instance-based", c["status"],
+                sort_value(c["engine_version"], natural=True),
+                c["instance_count"], volume_sizes.get(c["id"]),
+                sort_value(c["storage_type"]), sort_value(c["parameter_group"], natural=True),
+                sort_value(pg_status),
+            ]))
+        self._show_clusters()
 
+    def _sort_columns(self) -> list[str]:
+        """Names of the columns that can be sorted by, cost sub-columns included."""
+        costs = [f"Est. monthly $: {h}" for h in COST_HEADERS] if self._estimates else []
+        return list(COLUMNS) + costs
+
+    def _sort_state(self) -> SortState:
+        state = get_sort_state(self.app, "clusters")
+        if state.column >= len(self._sort_columns()):
+            state.column, state.reverse = 0, False
+        return state
+
+    def _show_clusters(self) -> None:
+        """Show the loaded clusters in the current sort order."""
+        table = self.query_one("#cluster-table", DataTable)
+        cursor_row = table.cursor_row
+        selected = (
+            _cluster_key(self._clusters[cursor_row])
+            if 0 <= cursor_row < len(self._clusters) else None
+        )
+        state = self._sort_state()
+        estimates = [self._estimates.get((c["type"], c["id"])) for c, _cells, _keys in self._rows]
+        keys = [
+            row_keys + (cost_values(est) if self._estimates else [])
+            for (_c, _cells, row_keys), est in zip(self._rows, estimates)
+        ]
+        order = sort_order(keys, state)
+        self._clusters = [self._rows[i][0] for i in order]
+        rows = [list(self._rows[i][1]) for i in order]
+
+        table.clear(columns=True)
+        names = [name + arrow(state, i) for i, name in enumerate(COLUMNS)]
         if self._estimates:
             # two-line header: the cost banner on top, every column name below it
             table.header_height = 2
             cost_header, cost_cells = cost_columns(
-                [self._estimates.get((c["type"], c["id"])) for c in clusters]
+                [estimates[i] for i in order],
+                [arrow(state, len(COLUMNS) + i) for i in range(len(COST_HEADERS))],
             )
-            for name in COLUMNS:
+            for name in names:
                 table.add_column(Text("\n" + name))
             table.add_column(cost_header)
             for row, cell in zip(rows, cost_cells):
                 row.append(cell)
         else:
             table.header_height = 1
-            table.add_columns(*COLUMNS)
+            table.add_columns(*names)
         for row in rows:
             table.add_row(*row)
-        if table.row_count:
-            table.move_cursor(row=min(cursor_row, table.row_count - 1))
+        restore_cursor(table, [_cluster_key(c) for c in self._clusters], selected, cursor_row)
+
+    def action_sort(self) -> None:
+        pick_sort_column(self.app, "Sort clusters by:", self._sort_columns(),
+                         self._sort_state(), self._show_clusters)
+
+    def action_reverse_sort(self) -> None:
+        state = self._sort_state()
+        state.reverse = not state.reverse
+        self._show_clusters()
+
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        # the cost sub-columns share one table column; a click there sorts by total
+        column = event.column_index
+        if column >= len(COLUMNS):
+            column = len(COLUMNS) + COST_HEADERS.index("Total")
+        self._sort_state().choose(column)
+        self._show_clusters()
 
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         self._open_cluster(event.cursor_row)

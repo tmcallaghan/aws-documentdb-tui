@@ -59,13 +59,25 @@ def test_cost_columns_whole_dollars_total_rounds_exact_sum():
 def test_cost_columns_each_fit_999999_and_grow_beyond():
     header, cells = cost_columns([CostEstimate(instance=1.0, storage=2.0, io=0.0, backup=0.0)])
     names = header.plain.split("\n")[1]
-    # five right-aligned sub-columns, each 8 wide ("Instance") or 7 ("999,999")
-    assert names == "Instance  Storage       IO   Backup    Total"
-    assert cells[0].plain == "       1        2        0        0        3"
+    # five right-aligned sub-columns, each its name plus room for a sort arrow,
+    # and at least 7 wide ("999,999")
+    assert names == "  Instance    Storage       IO    Backup    Total"
+    assert cells[0].plain == "         1          2        0         0        3"
     big_header, big = cost_columns([CostEstimate(instance=12345678.0, storage=0.0, io=0.0,
                                                  backup=0.0)])
     assert big[0].plain.split()[0] == "12,345,678"
     assert len(big_header.plain.split("\n")[1]) == len(big[0].plain)
+
+
+def test_cost_sort_arrow_goes_before_the_name_without_changing_widths():
+    estimates = [CostEstimate(instance=1.0, storage=2.0, io=0.0, backup=0.0)]
+    plain_header, plain_cells = cost_columns(estimates)
+    header, cells = cost_columns(estimates, ["", "", "", "", " ▼"])
+    names = header.plain.split("\n")[1]
+    assert names.endswith("▼ Total")
+    assert len(names) == len(plain_header.plain.split("\n")[1])
+    assert cells == plain_cells
+    assert _token_ends(names.replace("▼", " ")) == _token_ends(cells[0].plain)
 
 
 def test_cost_columns_widen_to_fit_banner():

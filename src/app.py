@@ -9,6 +9,7 @@ from textual.screen import Screen
 from textual.theme import BUILTIN_THEMES
 from textual.widgets import Footer, Header
 
+from src.ui.sorting import SortState
 from src.ui.views.cluster_detail import ClusterDetailView
 from src.ui.views.cluster_list import ClusterListView
 from src.ui.views.elastic_cluster_detail import ElasticClusterDetailView
@@ -109,6 +110,8 @@ class DocDBApp(App):
         # lets "S" start/stop clusters without the yes/no confirmation; always
         # off at launch
         self.unsafe_mode = False
+        # table name -> sort state, so a sort survives leaving and reopening a screen
+        self.sort_states: dict[str, SortState] = {}
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "set_unsafe_mode":

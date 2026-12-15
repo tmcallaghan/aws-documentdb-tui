@@ -20,9 +20,10 @@ month — all from SSH sessions, jump boxes, or your laptop.
 
 ## Highlights
 
-- **One view of every cluster** — instance-based and elastic clusters together, sorted by name,
-  with status, engine, instance count, storage used, storage type, and parameter group
-  and its status.
+- **One view of every cluster** — instance-based and elastic clusters together, with status,
+  engine, instance count, storage used, storage type, and parameter group and its status.
+- **Sort any table by any column** — clusters, instances, and shards, including by estimated
+  cost; pick a column with `o` or click its header.
 - **Status at a glance** — running clusters, instances, and shards are green, stopped ones red,
   and anything in transition (starting, stopping, modifying, …) yellow.
 - **Instance-level detail** — per-instance CPU, connections, replica lag, read/write IOPS, and
@@ -102,7 +103,8 @@ Other engines that share the same API (Neptune, Aurora) are excluded.
 | PG Status | Parameter group status: `in-sync` (green) when every instance is, otherwise the out-of-sync statuses such as `pending-reboot` (yellow); `—` with no instances | — |
 
 Press `Enter` to open a cluster, `p` to add [estimated monthly costs](#estimated-monthly-cost), and
-`v` to see the highlighted cluster's [events](#events).
+`v` to see the highlighted cluster's [events](#events). The list starts [sorted](#sorting) by
+cluster ID.
 
 ### Instance-based cluster detail
 
@@ -125,7 +127,8 @@ writer, or DCUs on a provisioned instance.
 
 Press `p` to [view, compare, and switch the cluster's parameter group](#parameter-groups), `e` to
 [reboot the highlighted instance](#rebooting-instances), and `v` to see the highlighted
-instance's [events](#events).
+instance's [events](#events). Instances start [sorted](#sorting) by role, writer first, then by
+instance ID.
 
 ### Elastic cluster detail
 
@@ -156,6 +159,9 @@ Availability Zone a shard or its instances are in. There are no [events](#events
 | `Esc` | Parameter group popup | Stop comparing; with no comparison showing, close the popup |
 | `v` | Clusters | Events for the highlighted cluster |
 | `v` | Instance-based cluster detail | Events for the highlighted instance |
+| `o` | Tables | [Sort](#sorting) by a column picked from a list |
+| `O` | Tables | Reverse the sort |
+| Click a header | Tables | Sort by that column; click again to reverse |
 | `+` `-` | Events popup | Look back 24 hours more or less (1 to 14 days) |
 | `Esc` | Events popup | Close it |
 | `q` | Clusters | Quit |
@@ -163,7 +169,23 @@ Availability Zone a shard or its instances are in. There are no [events](#events
 In confirmation dialogs: `y` = Yes, `n` or `Esc` = No, `←` `→` move between the buttons, and
 `Enter` presses the highlighted one ("No" is highlighted by default).
 
-The footer lists the main keys for the current screen (`Enter`, `S`, and the dialog keys aren't shown there).
+The footer lists the main keys for the current screen (`Enter`, `S`, `O`, and the dialog keys aren't shown there).
+
+## Sorting
+
+The cluster, instance, and shard tables can be sorted by any column. Press `o` to pick a column
+from a list (`Enter` sorts; picking the column already sorted by reverses it), `O` to reverse the
+current sort, or click a column header (click again to reverse). The sorted column's header shows
+▲ (ascending) or ▼ (descending).
+
+- Numbers sort by value, not as text. IDs, engine versions, and parameter group names put
+  numbers in order too (`ddb-2` before `ddb-10`, `5.0.0` before `10.0.0`); shard IDs, which are
+  hex UUIDs, sort character by character.
+- `—` (no value, such as CPU on a stopped instance) always sorts last, in either direction.
+- With [estimated costs](#estimated-monthly-cost) showing, each cost category (Instance, Storage,
+  IO, Backup, Total) can be picked separately with `o`; clicking the cost header sorts by Total.
+- The highlighted row stays highlighted when the order changes, and the sort stays through
+  refreshes and when you leave a screen and come back (until you quit).
 
 ## Starting and stopping clusters
 

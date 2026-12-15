@@ -13,6 +13,14 @@ from src.aws.cloudwatch import get_elastic_shard_metrics
 from src.aws.docdb import get_elastic_cluster_detail
 from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
 from src.ui.events_dialog import ELASTIC_NO_EVENTS
+from src.ui.sorting import (
+    SortState,
+    arrow,
+    get_sort_state,
+    pick_sort_column,
+    restore_cursor,
+    sort_order,
+)
 from src.ui.status import label_rows, status_text
 from src.utils import format_datetime, format_gb, format_number
 
@@ -50,6 +58,11 @@ def format_elastic_detail(detail: dict[str, Any]) -> Text:
     ])
 
 
+SHARD_COLUMNS = (
+    "Shard ID", "Status", "Storage (GB)", "Primary CPU %", "Replica CPU %", "Replica Lag (ms)",
+)
+
+
 class ElasticClusterDetailView(Container):
     DEFAULT_CSS = """
     ElasticClusterDetailView {
@@ -77,6 +90,8 @@ class ElasticClusterDetailView(Container):
         Binding("S,shift+s", "toggle_state(True)", "Start/Stop now", show=False),
         # "v" shows events elsewhere; here it explains why there are none
         Binding("v", "show_events", "Events", show=False),
+        Binding("o", "sort", "Sort"),
+        Binding("O,shift+o", "reverse_sort", "Reverse sort", show=False),
     ]
 
     def __init__(self, session: boto3.Session, cluster_arn: str) -> None:
@@ -85,6 +100,9 @@ class ElasticClusterDetailView(Container):
         self.cluster_arn = cluster_arn
         # replaced by the cluster name once details load
         self.cluster_name = cluster_arn.rsplit("/", 1)[-1]
+        # shard ids in display order, and the loaded (id, cells, sort keys) rows
+        self._shard_ids: list[str] = []
+        self._shard_rows: list[tuple[str, list[Any], list[Any]]] = []
 
     def compose(self) -> ComposeResult:
         yield Static(id="elastic-cluster-info")
@@ -93,10 +111,6 @@ class ElasticClusterDetailView(Container):
 
     def on_mount(self) -> None:
         table = self.query_one("#shard-table", DataTable)
-        table.add_columns(
-            "Shard ID", "Status", "Storage (GB)", "Primary CPU %", "Replica CPU %",
-            "Replica Lag (ms)",
-        )
         table.cursor_type = "row"
         # let the yellow status color show on the highlighted row
         table.cursor_foreground_priority = "renderable"
@@ -104,12 +118,13 @@ class ElasticClusterDetailView(Container):
 
     def _load_data(self) -> None:
         info_panel = self.query_one("#elastic-cluster-info", Static)
-        table = self.query_one("#shard-table", DataTable)
-        table.clear()
+        # (shard id, cells, sort keys) per shard; _render_shards sorts and shows them
+        self._shard_rows = []
         try:
             detail = get_elastic_cluster_detail(self.session, self.cluster_arn)
         except Exception as e:
             info_panel.update(f"  Error loading elastic cluster: {e}")
+            self._render_shards()
             return
         self.cluster_name = detail["id"]
         info_panel.update(format_elastic_detail(detail))
@@ -120,14 +135,50 @@ class ElasticClusterDetailView(Container):
             self.notify(f"Error loading shard metrics: {e}", severity="error")
         for shard in detail["shards"]:
             m = metrics.get(shard["id"], {})
-            table.add_row(
+            self._shard_rows.append((shard["id"], [
                 shard["id"],
                 status_text(shard["status"]),
                 Text(format_gb(m.get("volume_bytes")), justify="right"),
                 Text(format_number(m.get("primary_cpu")), justify="right"),
                 Text(format_number(m.get("replica_cpu")), justify="right"),
                 Text(format_number(m.get("replica_lag_ms"), 0), justify="right"),
-            )
+            ], [
+                shard["id"], shard["status"], m.get("volume_bytes"), m.get("primary_cpu"),
+                m.get("replica_cpu"), m.get("replica_lag_ms"),
+            ]))
+        self._render_shards()
+
+    def _sort_state(self) -> SortState:
+        return get_sort_state(self.app, "shards")
+
+    def _render_shards(self) -> None:
+        """Show the loaded shards in the current sort order."""
+        table = self.query_one("#shard-table", DataTable)
+        cursor_row = table.cursor_row
+        selected = (
+            self._shard_ids[cursor_row] if 0 <= cursor_row < len(self._shard_ids) else None
+        )
+        state = self._sort_state()
+        order = sort_order([keys for _id, _cells, keys in self._shard_rows], state)
+        self._shard_ids = [self._shard_rows[i][0] for i in order]
+        table.clear(columns=True)
+        table.add_columns(*(name + arrow(state, i) for i, name in enumerate(SHARD_COLUMNS)))
+        for i in order:
+            table.add_row(*self._shard_rows[i][1])
+        restore_cursor(table, self._shard_ids, selected, cursor_row)
+
+    def action_sort(self) -> None:
+        pick_sort_column(self.app, "Sort shards by:", SHARD_COLUMNS,
+                         self._sort_state(), self._render_shards)
+
+    def action_reverse_sort(self) -> None:
+        state = self._sort_state()
+        state.reverse = not state.reverse
+        self._render_shards()
+
+    def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+        self._sort_state().choose(event.column_index)
+        self._render_shards()
 
     def action_toggle_state(self, unconfirmed: bool = False) -> None:
         cluster = {"type": "elastic", "id": self.cluster_name, "arn": self.cluster_arn}
