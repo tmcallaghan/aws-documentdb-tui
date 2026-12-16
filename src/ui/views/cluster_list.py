@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 import boto3
 from rich.text import Text
@@ -26,6 +26,7 @@ from src.ui.operations import (
     poll_versions,
 )
 from src.ui.events_dialog import ELASTIC_NO_EVENTS, EventsDialog
+from src.ui.find import ask_find, find_terms, find_title, highlight, row_matches
 from src.ui.sorting import (
     SortState,
     arrow,
@@ -52,6 +53,7 @@ COLUMNS = (
     "PG Status",
 )
 
+TITLE = "DocumentDB Clusters"
 STATUS_COL = COLUMNS.index("Status")
 OP_COL = COLUMNS.index(OP_SECS_LABEL)
 NO_OP = Text("—", justify="right")
@@ -73,6 +75,9 @@ class ClusterListView(Container):
         Binding("v", "show_events", "Events"),
         Binding("o", "sort", "Sort"),
         Binding("O,shift+o", "reverse_sort", "Reverse sort", show=False),
+        Binding("f", "find", "Find"),
+        # only while a find is active (see check_action)
+        Binding("escape", "clear_find", "Clear find"),
         Binding("enter", "select_cluster", "Open", show=False),
     ]
 
@@ -87,9 +92,11 @@ class ClusterListView(Container):
         # (cluster type, cluster id) -> estimate; empty until "p" is used
         self._estimates: dict[tuple[str, str], CostEstimate] = {}
         self._estimating = False
+        # the active find, kept while visiting a detail screen; None when not finding
+        self._find: Optional[str] = None
 
     def compose(self) -> ComposeResult:
-        yield Static("DocumentDB Clusters", classes="title")
+        yield Static(TITLE, id="cluster-list-title", classes="title")
         yield DataTable(id="cluster-table")
 
     def on_mount(self) -> None:
@@ -188,7 +195,7 @@ class ClusterListView(Container):
         return state
 
     def _show_clusters(self) -> None:
-        """Show the loaded clusters in the current sort order."""
+        """Show the loaded clusters matching the find, in the current sort order."""
         table = self.query_one("#cluster-table", DataTable)
         cursor_row = table.cursor_row
         selected = (
@@ -206,7 +213,7 @@ class ClusterListView(Container):
             for (_c, _cells, row_keys), est in zip(self._rows, estimates)
         ]
         order = sort_order(keys, state)
-        self._clusters = [self._rows[i][0] for i in order]
+        clusters = [self._rows[i][0] for i in order]
         rows = [list(self._rows[i][1]) for i in order]
 
         table.clear(columns=True)
@@ -226,18 +233,27 @@ class ClusterListView(Container):
         else:
             table.header_height = 1
             table.add_columns(*names)
-        for row in rows:
-            table.add_row(*row)
+        # the find looks at every cell shown, the cost columns included
+        terms = find_terms(self._find)
+        shown = [(c, row) for c, row in zip(clusters, rows) if row_matches(row, terms)]
+        self._clusters = [c for c, _row in shown]
+        for _c, row in shown:
+            table.add_row(*(highlight(cell, terms) for cell in row))
+        self.query_one("#cluster-list-title", Static).update(
+            find_title(TITLE, self._find, len(shown), len(rows)))
         restore_cursor(table, [cluster_key(c) for c in self._clusters], selected, cursor_row)
 
     def _show_operations(self) -> None:
         """Once a second: tick op secs, and show each new polled status."""
         table = self.query_one("#cluster-table", DataTable)
+        terms = find_terms(self._find)
+        status_changed = False
         for row, c in enumerate(self._clusters):
             op = get_operation(self.app, c)
             if op is None or row >= table.row_count:
                 continue
-            table.update_cell_at(Coordinate(row, OP_COL), op_secs_text(op, "right"))
+            table.update_cell_at(Coordinate(row, OP_COL),
+                                 highlight(op_secs_text(op, "right"), terms))
             key = cluster_key(c)
             if op.status is None or self._applied.get(key) == op.version:
                 continue
@@ -247,8 +263,36 @@ class ClusterListView(Container):
                 if row_cluster is c:
                     cells[STATUS_COL] = status_text(op.status)
                     row_keys[STATUS_COL] = op.status
-            table.update_cell_at(Coordinate(row, STATUS_COL), status_text(op.status),
-                                 update_width=True)
+            table.update_cell_at(Coordinate(row, STATUS_COL),
+                                 highlight(status_text(op.status), terms), update_width=True)
+            status_changed = True
+        if status_changed and terms:
+            # a new status may make a cluster match the find, or stop matching it
+            self._show_clusters()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "clear_find":
+            return self._find is not None
+        return True
+
+    def action_find(self) -> None:
+        ask_find(self.app, "clusters", self._find, self._set_find)
+
+    def action_clear_find(self) -> None:
+        self._set_find(None)
+
+    def _set_find(self, query: Optional[str]) -> None:
+        table = self.query_one("#cluster-table", DataTable)
+        selected = (
+            cluster_key(self._clusters[table.cursor_row])
+            if 0 <= table.cursor_row < len(self._clusters) else None
+        )
+        self._find = query
+        self._show_clusters()
+        # keep the highlighted cluster if it still shows, otherwise start at the top
+        if selected not in [cluster_key(c) for c in self._clusters] and table.row_count:
+            table.move_cursor(row=0)
+        self.refresh_bindings()
 
     def action_sort(self) -> None:
         pick_sort_column(self.app, "Sort clusters by:", self._sort_columns(),

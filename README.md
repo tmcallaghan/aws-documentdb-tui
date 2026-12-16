@@ -24,6 +24,8 @@ month — all from SSH sessions, jump boxes, or your laptop.
   engine, instance count, storage used, storage type, and parameter group and its status.
 - **Sort any table by any column** — clusters, instances, and shards, including by estimated
   cost; pick a column with `o` or click its header.
+- **Find** — `f` shows only the rows containing every word you type, in any column, with the
+  matches highlighted.
 - **Status at a glance** — running clusters, instances, and shards are green, stopped ones red,
   and anything in transition (starting, stopping, modifying, …) yellow.
 - **Instance-level detail** — per-instance CPU, connections, replica lag, read/write IOPS, and
@@ -151,7 +153,7 @@ Availability Zone a shard or its instances are in. There are no [events](#events
 |---|---|---|
 | `↑` `↓` | Tables | Move the highlight |
 | `Enter` | Clusters | Open the highlighted cluster |
-| `Esc` | Detail screens | Back to the cluster list |
+| `Esc` | Detail screens | Back to the cluster list (with a [find](#find) active, clears it first) |
 | `r` | Any screen | Refresh |
 | `s` | Any screen | Start a stopped cluster or stop a running one, after confirming |
 | `S` | Any screen | Same as `s`, but skips the confirmation **only in unsafe mode** |
@@ -167,6 +169,8 @@ Availability Zone a shard or its instances are in. There are no [events](#events
 | `o` | Tables | [Sort](#sorting) by a column picked from a list |
 | `O` | Tables | Reverse the sort |
 | Click a header | Tables | Sort by that column; click again to reverse |
+| `f` | Tables | [Find](#find) rows containing the words typed (`Enter` finds, `Esc` cancels) |
+| `Esc` | Clusters | Clear the find |
 | `+` `-` | Events popup | Look back 24 hours more or less (1 to 14 days) |
 | `Esc` | Events popup | Close it |
 | `q` | Clusters | Quit |
@@ -191,6 +195,32 @@ current sort, or click a column header (click again to reverse). The sorted colu
   IO, Backup, Total) can be picked separately with `o`; clicking the cost header sorts by Total.
 - The highlighted row stays highlighted when the order changes, and the sort stays through
   refreshes and when you leave a screen and come back (until you quit).
+
+## Find
+
+Press `f` on any screen to find rows in its table: clusters, instances, or shards. Type one or
+more words and press `Enter`; `Esc` cancels and keeps the current find. The popup starts with the
+current find, selected, so typing replaces it.
+
+- A row shows if **every word** appears somewhere in it, each in any column (`reader stopped`
+  finds stopped readers). Case doesn't matter, and words are plain text, not patterns.
+- Every column of the table is searched, as shown on screen (`1,234`, not `1234`), including
+  op secs and, once calculated, the estimated cost columns. The info panels above the instance
+  and shard tables aren't. (A running op secs is checked when the find runs or the table is
+  redrawn, not on every one-second tick.)
+- Matches are highlighted, black on light blue.
+- The table title shows the find and how many rows match, e.g.
+  `Instances   find: "reader" (2 of 3)`; with no find, just the title.
+- The highlighted row stays highlighted if it still shows; otherwise the first row is.
+- Sorting, refreshing (`r`), and background status updates during a
+  [start or stop](#start-and-stop-progress) keep the find: a cluster found by `stopping` drops out
+  once it has stopped.
+
+To stop finding, press `Esc` (on a detail screen, the first `Esc` clears the find and the next
+goes back; the footer shows which), or press `f` and `Enter` with nothing typed.
+
+The cluster list keeps its find while you visit a detail screen. Detail screens start with no
+find each time you open them.
 
 ## Starting and stopping clusters
 

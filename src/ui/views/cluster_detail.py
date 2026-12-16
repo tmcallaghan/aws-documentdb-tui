@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 import boto3
 from rich.text import Text
@@ -19,6 +19,7 @@ from src.ui.cluster_actions import (
 )
 from src.ui.dialogs import MessageDialog
 from src.ui.events_dialog import EventsDialog
+from src.ui.find import ask_find, find_terms, find_title, highlight, row_matches
 from src.ui.operations import OP_SECS_LABEL, get_operation, op_secs_text, poll_versions
 from src.ui.parameter_group_dialog import ParameterGroupDialog
 from src.ui.sorting import (
@@ -62,6 +63,7 @@ INSTANCE_COLUMNS = (
     "PG Status", "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
     "DCU/Util %",
 )
+TITLE = "Instances"
 STATUS_COL = INSTANCE_COLUMNS.index("Status")
 # sorting by role puts the writer first
 ROLE_ORDER = {"Writer": 0, "Reader": 1}
@@ -86,8 +88,11 @@ class ClusterDetailView(Container):
     }
     """
 
+    # two "escape" bindings so the footer says what it does; check_action
+    # enables only the one that applies
     BINDINGS = [
         Binding("escape", "go_back", "Back"),
+        Binding("escape", "clear_find", "Clear find"),
         Binding("r", "refresh", "Refresh"),
         Binding("s", "toggle_state", "Start/Stop"),
         # "S" skips the confirmation, but only in unsafe mode (otherwise same as "s")
@@ -97,6 +102,7 @@ class ClusterDetailView(Container):
         Binding("v", "show_events", "Instance events"),
         Binding("o", "sort", "Sort"),
         Binding("O,shift+o", "reverse_sort", "Reverse sort", show=False),
+        Binding("f", "find", "Find"),
     ]
 
     def __init__(self, session: boto3.Session, cluster_id: str) -> None:
@@ -110,10 +116,12 @@ class ClusterDetailView(Container):
         # info panel rows (without op secs), and the poll result (Operation.version) shown
         self._info_rows: list[tuple[str, str | Text]] = []
         self._applied: int | None = None
+        # the active find; every visit to the screen starts without one
+        self._find: Optional[str] = None
 
     def compose(self) -> ComposeResult:
         yield Static(id="cluster-info")
-        yield Static("Instances", id="instance-section-title", classes="title")
+        yield Static(TITLE, id="instance-section-title", classes="title")
         yield DataTable(id="instance-table")
 
     def on_mount(self) -> None:
@@ -186,6 +194,8 @@ class ClusterDetailView(Container):
         op = get_operation(self.app, {"type": "instance-based", "id": self.cluster_id})
         if op is None:
             return
+        terms = find_terms(self._find)
+        status_changed = False
         if op.status is not None and op.version != self._applied:
             self._applied = op.version
             self._info_rows = [
@@ -202,8 +212,12 @@ class ClusterDetailView(Container):
                     if row_inst is inst:
                         cells[STATUS_COL] = status_text(status)
                         keys[STATUS_COL] = status
-                table.update_cell_at(Coordinate(row, STATUS_COL), status_text(status),
-                                     update_width=True)
+                table.update_cell_at(Coordinate(row, STATUS_COL),
+                                     highlight(status_text(status), terms), update_width=True)
+                status_changed = True
+        if status_changed and terms:
+            # a new status may make an instance match the find, or stop matching it
+            self._render_instances()
         self._show_info()
 
     def _load_instances(self) -> None:
@@ -257,7 +271,7 @@ class ClusterDetailView(Container):
         return get_sort_state(self.app, "instances", INSTANCE_COLUMNS.index("Role"))
 
     def _render_instances(self) -> None:
-        """Show the loaded instances in the current sort order."""
+        """Show the loaded instances matching the find, in the current sort order."""
         table = self.query_one("#instance-table", DataTable)
         cursor_row = table.cursor_row
         selected = (
@@ -266,12 +280,42 @@ class ClusterDetailView(Container):
         )
         state = self._sort_state()
         order = sort_order([keys for _inst, _cells, keys in self._instance_rows], state)
-        self._instances = [self._instance_rows[i][0] for i in order]
+        terms = find_terms(self._find)
+        shown = [i for i in order if row_matches(self._instance_rows[i][1], terms)]
+        self._instances = [self._instance_rows[i][0] for i in shown]
         table.clear(columns=True)
         table.add_columns(*(name + arrow(state, i) for i, name in enumerate(INSTANCE_COLUMNS)))
-        for i in order:
-            table.add_row(*self._instance_rows[i][1])
+        for i in shown:
+            table.add_row(*(highlight(cell, terms) for cell in self._instance_rows[i][1]))
+        self.query_one("#instance-section-title", Static).update(
+            find_title(TITLE, self._find, len(shown), len(order)))
         restore_cursor(table, [inst["id"] for inst in self._instances], selected, cursor_row)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "go_back":
+            return self._find is None
+        if action == "clear_find":
+            return self._find is not None
+        return True
+
+    def action_find(self) -> None:
+        ask_find(self.app, "instances", self._find, self._set_find)
+
+    def action_clear_find(self) -> None:
+        self._set_find(None)
+
+    def _set_find(self, query: Optional[str]) -> None:
+        table = self.query_one("#instance-table", DataTable)
+        selected = (
+            self._instances[table.cursor_row]["id"]
+            if 0 <= table.cursor_row < len(self._instances) else None
+        )
+        self._find = query
+        self._render_instances()
+        # keep the highlighted instance if it still shows, otherwise start at the top
+        if selected not in [inst["id"] for inst in self._instances] and table.row_count:
+            table.move_cursor(row=0)
+        self.refresh_bindings()
 
     def action_sort(self) -> None:
         pick_sort_column(self.app, "Sort instances by:", INSTANCE_COLUMNS,
