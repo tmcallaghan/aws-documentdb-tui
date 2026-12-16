@@ -7,12 +7,20 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container
+from textual.coordinate import Coordinate
 from textual.widgets import DataTable, Static
 
 from src.aws.cloudwatch import get_elastic_shard_metrics
 from src.aws.docdb import get_elastic_cluster_detail
 from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
 from src.ui.events_dialog import ELASTIC_NO_EVENTS
+from src.ui.operations import (
+    OP_SECS_LABEL,
+    Operation,
+    get_operation,
+    op_secs_text,
+    poll_versions,
+)
 from src.ui.sorting import (
     SortState,
     arrow,
@@ -31,8 +39,11 @@ def _or_dash(value: Any) -> str:
     return str(value)
 
 
-def format_elastic_detail(detail: dict[str, Any]) -> Text:
-    """Render elastic cluster details as sorted, aligned label/value lines."""
+def format_elastic_detail(detail: dict[str, Any], op_secs: Text | None = None) -> Text:
+    """Render elastic cluster details as sorted, aligned label/value lines.
+
+    op_secs, if given, is shown as the cluster's last start/stop duration.
+    """
     backup_retention = detail["backup_retention"]
     if backup_retention is not None:
         backup_retention = f"{backup_retention} day(s)"
@@ -52,6 +63,8 @@ def format_elastic_detail(detail: dict[str, Any]) -> Text:
         ("Created", format_datetime(detail["create_time"])),
         ("ARN", detail["arn"]),
     ]
+    if op_secs is not None:
+        rows.append((OP_SECS_LABEL, op_secs))
     return label_rows([
         (label, value if isinstance(value, Text) else _or_dash(value))
         for label, value in rows
@@ -61,6 +74,8 @@ def format_elastic_detail(detail: dict[str, Any]) -> Text:
 SHARD_COLUMNS = (
     "Shard ID", "Status", "Storage (GB)", "Primary CPU %", "Replica CPU %", "Replica Lag (ms)",
 )
+
+STATUS_COL = SHARD_COLUMNS.index("Status")
 
 
 class ElasticClusterDetailView(Container):
@@ -103,6 +118,9 @@ class ElasticClusterDetailView(Container):
         # shard ids in display order, and the loaded (id, cells, sort keys) rows
         self._shard_ids: list[str] = []
         self._shard_rows: list[tuple[str, list[Any], list[Any]]] = []
+        # the loaded cluster detail, and the poll result (Operation.version) shown
+        self._detail: dict[str, Any] | None = None
+        self._applied: int | None = None
 
     def compose(self) -> ComposeResult:
         yield Static(id="elastic-cluster-info")
@@ -115,6 +133,7 @@ class ElasticClusterDetailView(Container):
         # let the yellow status color show on the highlighted row
         table.cursor_foreground_priority = "renderable"
         self._load_data()
+        self.set_interval(1, self._show_operations)
 
     def _load_data(self) -> None:
         info_panel = self.query_one("#elastic-cluster-info", Static)
@@ -127,7 +146,9 @@ class ElasticClusterDetailView(Container):
             self._render_shards()
             return
         self.cluster_name = detail["id"]
-        info_panel.update(format_elastic_detail(detail))
+        self._detail = detail
+        # what was just loaded is newer than any earlier poll result
+        self._applied = poll_versions(self.app).get(("elastic", self.cluster_name))
         try:
             metrics = get_elastic_shard_metrics(self.session, detail)
         except Exception as e:
@@ -147,6 +168,36 @@ class ElasticClusterDetailView(Container):
                 m.get("replica_cpu"), m.get("replica_lag_ms"),
             ]))
         self._render_shards()
+        self._show_info()
+
+    def _operation(self) -> Operation | None:
+        return get_operation(self.app, {"type": "elastic", "id": self.cluster_name})
+
+    def _show_info(self) -> None:
+        if self._detail is not None:
+            self.query_one("#elastic-cluster-info", Static).update(
+                format_elastic_detail(self._detail, op_secs_text(self._operation())))
+
+    def _show_operations(self) -> None:
+        """Once a second: tick op secs, and show each new polled status."""
+        op = self._operation()
+        if op is None or self._detail is None:
+            return
+        if op.status is not None and op.version != self._applied:
+            self._applied = op.version
+            self._detail = {**self._detail, "status": op.status}
+            table = self.query_one("#shard-table", DataTable)
+            for row, shard_id in enumerate(self._shard_ids):
+                status = op.members.get(shard_id)
+                if status is None or row >= table.row_count:
+                    continue
+                for row_id, cells, keys in self._shard_rows:
+                    if row_id == shard_id:
+                        cells[STATUS_COL] = status_text(status)
+                        keys[STATUS_COL] = status
+                table.update_cell_at(Coordinate(row, STATUS_COL), status_text(status),
+                                     update_width=True)
+        self._show_info()
 
     def _sort_state(self) -> SortState:
         return get_sort_state(self.app, "shards")
@@ -183,7 +234,7 @@ class ElasticClusterDetailView(Container):
     def action_toggle_state(self, unconfirmed: bool = False) -> None:
         cluster = {"type": "elastic", "id": self.cluster_name, "arn": self.cluster_arn}
         toggle_cluster_state(
-            self.app, self.session, cluster, self._load_data,
+            self.app, self.session, cluster,
             confirm=not skip_confirmation(self.app, unconfirmed),
         )
 

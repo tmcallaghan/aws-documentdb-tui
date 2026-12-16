@@ -115,20 +115,22 @@ def test_main_screen_lists_all_clusters_sorted_by_name(monkeypatch):
             rows = _row_values(app.screen.query_one("#cluster-table", DataTable))
             assert [r[0] for r in rows] == ["alpha", "beta-elastic", "Zeta"]
             assert [r[1] for r in rows] == ["Instance-based", "Elastic", "Instance-based"]
-            assert rows[0][5] == "1,234.5"
+            # no start/stop issued yet
+            assert [r[3] for r in rows] == ["—"] * 3
+            assert rows[0][6] == "1,234.5"
             assert rows[1][2] == "active"
             # elastic: 2 shards * 2 instances per shard, summed shard volume
-            assert rows[1][4] == "4"
-            assert rows[1][5] == "7,022.4"
+            assert rows[1][5] == "4"
+            assert rows[1][6] == "7,022.4"
             # parameter group status follows the parameter group name
-            assert [r[7:9] for r in rows] == [
+            assert [r[8:10] for r in rows] == [
                 ["default.docdb4.0", "pending-reboot"], ["—", "—"],
                 ["default.docdb5.0", "in-sync"],
             ]
             table = app.screen.query_one("#cluster-table", DataTable)
-            assert [str(c.label) for c in table.columns.values()][7:] == [
+            assert [str(c.label) for c in table.columns.values()][8:] == [
                 "Parameter Group", "PG Status"]
-            assert str(table.get_row_at(0)[8].style) == TRANSITIONAL_STYLE
+            assert str(table.get_row_at(0)[9].style) == TRANSITIONAL_STYLE
             errors = [n.message for n in app._notifications if n.severity == "error"]
             assert errors == []
 
@@ -173,8 +175,8 @@ def test_selecting_elastic_cluster_opens_elastic_detail(monkeypatch):
             lines = info.splitlines()
             assert [re.split(r"\s{2,}", line.strip())[0] for line in lines] == [
                 "ARN", "Backup Retention", "Cluster", "Created", "Endpoint", "Engine",
-                "Instances", "Parameter Group", "Reader Endpoint", "Region", "Serverless DCU",
-                "Status", "Storage (GB)", "Storage Type", "Type",
+                "Instances", "op secs", "Parameter Group", "Reader Endpoint", "Region",
+                "Serverless DCU", "Status", "Storage (GB)", "Storage Type", "Type",
             ]
             assert "  Backup Retention    7 day(s)" in lines
             assert "  Created             2026-07-10 15:13:03 UTC" in lines
@@ -215,7 +217,7 @@ def test_elastic_detail_failure_shows_dashes(monkeypatch):
             await pilot.pause()
             rows = _row_values(app.screen.query_one("#cluster-table", DataTable))
             assert [r[0] for r in rows] == ["alpha", "beta-elastic", "Zeta"]
-            assert rows[1][4:6] == ["—", "—"]
+            assert rows[1][5:7] == ["—", "—"]
 
     asyncio.run(run())
 

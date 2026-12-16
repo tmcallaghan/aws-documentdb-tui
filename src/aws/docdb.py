@@ -205,6 +205,35 @@ def get_cluster_status(session: boto3.Session, cluster: dict[str, Any]) -> str:
     return response["DBClusters"][0].get("Status", "unknown")
 
 
+def get_cluster_state(
+    session: boto3.Session, cluster: dict[str, Any]
+) -> tuple[str, dict[str, str]]:
+    """Live status of a cluster ({"type", "id", "arn"}) and of each of its members.
+
+    Members are instances (instance-based) or shards (elastic), as id -> status.
+    """
+    if cluster["type"] == "elastic":
+        response = session.client("docdb-elastic").get_cluster(clusterArn=cluster["arn"])
+        detail = response["cluster"]
+        shards = {
+            shard["shardId"]: shard.get("status", "unknown").lower()
+            for shard in detail.get("shards", [])
+        }
+        return detail.get("status", "unknown").lower(), shards
+    client = session.client("docdb")
+    status = client.describe_db_clusters(
+        DBClusterIdentifier=cluster["id"]
+    )["DBClusters"][0].get("Status", "unknown")
+    instances = {}
+    paginator = client.get_paginator("describe_db_instances")
+    for page in paginator.paginate(
+        Filters=[{"Name": "db-cluster-id", "Values": [cluster["id"]]}]
+    ):
+        for inst in page["DBInstances"]:
+            instances[inst["DBInstanceIdentifier"]] = inst.get("DBInstanceStatus", "unknown")
+    return status, instances
+
+
 def start_cluster(session: boto3.Session, cluster: dict[str, Any]) -> None:
     """Start a stopped cluster."""
     if cluster["type"] == "elastic":

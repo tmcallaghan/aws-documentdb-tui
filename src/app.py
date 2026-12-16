@@ -9,6 +9,7 @@ from textual.screen import Screen
 from textual.theme import BUILTIN_THEMES
 from textual.widgets import Footer, Header
 
+from src.ui.operations import ClusterKey, Operation
 from src.ui.sorting import SortState
 from src.ui.views.cluster_detail import ClusterDetailView
 from src.ui.views.cluster_list import ClusterListView
@@ -112,6 +113,8 @@ class DocDBApp(App):
         self.unsafe_mode = False
         # table name -> sort state, so a sort survives leaving and reopening a screen
         self.sort_states: dict[str, SortState] = {}
+        # each cluster's latest start/stop in this run, for polling and "op secs"
+        self.operations: dict[ClusterKey, Operation] = {}
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "set_unsafe_mode":

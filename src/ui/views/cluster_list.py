@@ -7,6 +7,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container
+from textual.coordinate import Coordinate
 from textual.widgets import DataTable, Static
 
 from src.aws.cloudwatch import get_elastic_volume_bytes_used, get_volume_bytes_used
@@ -16,6 +17,14 @@ from src.ui.cluster_actions import skip_confirmation, toggle_cluster_state
 from src.ui.cost_columns import HEADERS as COST_HEADERS
 from src.ui.cost_columns import cost_columns, cost_values
 from src.ui.dialogs import ConfirmDialog, MessageDialog
+from src.ui.operations import (
+    OP_SECS_LABEL,
+    ClusterKey,
+    cluster_key,
+    get_operation,
+    op_secs_text,
+    poll_versions,
+)
 from src.ui.events_dialog import ELASTIC_NO_EVENTS, EventsDialog
 from src.ui.sorting import (
     SortState,
@@ -31,11 +40,6 @@ from src.ui.status import parameter_group_status_text, status_text
 from src.utils import format_gb
 
 
-def _cluster_key(cluster: dict[str, Any]) -> tuple[str, str]:
-    # an elastic and an instance-based cluster may share a name
-    return cluster["type"], cluster["id"]
-
-
 def _elastic_instance_count(detail: dict[str, Any] | None) -> str:
     if not detail or detail["shard_instance_count"] is None:
         return "—"
@@ -43,10 +47,14 @@ def _elastic_instance_count(detail: dict[str, Any] | None) -> str:
 
 
 COLUMNS = (
-    "Cluster ID", "Type", "Status", "Engine", "Instances",
+    "Cluster ID", "Type", "Status", OP_SECS_LABEL, "Engine", "Instances",
     "Storage (GB)", "Storage Type", "Parameter Group",
     "PG Status",
 )
+
+STATUS_COL = COLUMNS.index("Status")
+OP_COL = COLUMNS.index(OP_SECS_LABEL)
+NO_OP = Text("—", justify="right")
 
 COST_QUESTION = "Are you sure you want to calculate the estimated monthly cost of every cluster?"
 COST_ASSUMPTIONS = (
@@ -74,6 +82,8 @@ class ClusterListView(Container):
         # clusters in display order, so a table row index finds its cluster
         self._clusters: list[dict[str, Any]] = []
         self._rows: list[tuple[dict[str, Any], list[Any], list[Any]]] = []
+        # cluster -> the poll result (Operation.version) the table shows
+        self._applied: dict[ClusterKey, int] = {}
         # (cluster type, cluster id) -> estimate; empty until "p" is used
         self._estimates: dict[tuple[str, str], CostEstimate] = {}
         self._estimating = False
@@ -88,6 +98,7 @@ class ClusterListView(Container):
         # let the yellow status color show on the highlighted row
         table.cursor_foreground_priority = "renderable"
         self._load_data()
+        self.set_interval(1, self._show_operations)
 
     def _load_data(self) -> None:
         clusters: list[dict[str, Any]] = []
@@ -132,12 +143,12 @@ class ClusterListView(Container):
                 detail = elastic_details.get(c["id"])
                 count = _elastic_instance_count(detail)
                 self._rows.append((c, [
-                    c["id"], "Elastic", status_text(c["status"]), "—",
+                    c["id"], "Elastic", status_text(c["status"]), NO_OP, "—",
                     Text(count, justify="right"),
                     Text(format_gb(elastic_volumes.get(c["id"])), justify="right"),
                     "—", "—", "—",
                 ], [
-                    natural_key(c["id"]), "Elastic", c["status"], None,
+                    natural_key(c["id"]), "Elastic", c["status"], None, None,
                     None if count == "—" else int(count),
                     elastic_volumes.get(c["id"]), None, None, None,
                 ]))
@@ -147,6 +158,7 @@ class ClusterListView(Container):
                 c["id"],
                 "Instance-based",
                 status_text(c["status"]),
+                NO_OP,
                 c["engine_version"],
                 Text(str(c["instance_count"]), justify="right"),
                 Text(format_gb(volume_sizes.get(c["id"])), justify="right"),
@@ -154,12 +166,14 @@ class ClusterListView(Container):
                 c["parameter_group"],
                 parameter_group_status_text(pg_status),
             ], [
-                natural_key(c["id"]), "Instance-based", c["status"],
+                natural_key(c["id"]), "Instance-based", c["status"], None,
                 sort_value(c["engine_version"], natural=True),
                 c["instance_count"], volume_sizes.get(c["id"]),
                 sort_value(c["storage_type"]), sort_value(c["parameter_group"], natural=True),
                 sort_value(pg_status),
             ]))
+        # what was just loaded is newer than any earlier poll result
+        self._applied = poll_versions(self.app)
         self._show_clusters()
 
     def _sort_columns(self) -> list[str]:
@@ -178,10 +192,14 @@ class ClusterListView(Container):
         table = self.query_one("#cluster-table", DataTable)
         cursor_row = table.cursor_row
         selected = (
-            _cluster_key(self._clusters[cursor_row])
+            cluster_key(self._clusters[cursor_row])
             if 0 <= cursor_row < len(self._clusters) else None
         )
         state = self._sort_state()
+        for c, cells, row_keys in self._rows:
+            op = get_operation(self.app, c)
+            cells[OP_COL] = op_secs_text(op, "right")
+            row_keys[OP_COL] = None if op is None else op.elapsed()
         estimates = [self._estimates.get((c["type"], c["id"])) for c, _cells, _keys in self._rows]
         keys = [
             row_keys + (cost_values(est) if self._estimates else [])
@@ -210,7 +228,27 @@ class ClusterListView(Container):
             table.add_columns(*names)
         for row in rows:
             table.add_row(*row)
-        restore_cursor(table, [_cluster_key(c) for c in self._clusters], selected, cursor_row)
+        restore_cursor(table, [cluster_key(c) for c in self._clusters], selected, cursor_row)
+
+    def _show_operations(self) -> None:
+        """Once a second: tick op secs, and show each new polled status."""
+        table = self.query_one("#cluster-table", DataTable)
+        for row, c in enumerate(self._clusters):
+            op = get_operation(self.app, c)
+            if op is None or row >= table.row_count:
+                continue
+            table.update_cell_at(Coordinate(row, OP_COL), op_secs_text(op, "right"))
+            key = cluster_key(c)
+            if op.status is None or self._applied.get(key) == op.version:
+                continue
+            self._applied[key] = op.version
+            c["status"] = op.status
+            for row_cluster, cells, row_keys in self._rows:
+                if row_cluster is c:
+                    cells[STATUS_COL] = status_text(op.status)
+                    row_keys[STATUS_COL] = op.status
+            table.update_cell_at(Coordinate(row, STATUS_COL), status_text(op.status),
+                                 update_width=True)
 
     def action_sort(self) -> None:
         pick_sort_column(self.app, "Sort clusters by:", self._sort_columns(),
@@ -251,7 +289,7 @@ class ClusterListView(Container):
         if 0 <= table.cursor_row < len(self._clusters):
             cluster = self._clusters[table.cursor_row]
             toggle_cluster_state(
-                self.app, self.session, cluster, self._load_data,
+                self.app, self.session, cluster,
                 confirm=not skip_confirmation(self.app, unconfirmed),
             )
 

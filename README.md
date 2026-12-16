@@ -35,6 +35,9 @@ month — all from SSH sessions, jump boxes, or your laptop.
 - **Safe start/stop and reboot** — checks the cluster's or instance's *live* status first and
   asks before acting, with "No" as the default. An opt-in unsafe mode skips the question for when
   you mean it.
+- **Start/stop progress and timing** — after a start or stop, the cluster and its instances or
+  shards are checked in the background every 10 seconds until done, with a running "op secs"
+  timer (minutes:seconds) of how long it took.
 - **Recent events** — a cluster's or instance's events from the last day, going back up to 14
   days a day at a time.
 - **Estimated monthly cost** — per-cluster instance, storage, I/O, and backup estimates from
@@ -95,6 +98,7 @@ Other engines that share the same API (Neptune, Aurora) are excluded.
 | Column | Instance-based | Elastic |
 |---|---|---|
 | Status | Cluster status, color-coded | Cluster status, color-coded (`active` = running) |
+| op secs | How long the [last start/stop](#start-and-stop-progress) took, or has taken so far (yellow while running); `—` if none this run | Same |
 | Engine | Engine version | — |
 | Instances | Number of instances | Shards × instances per shard |
 | Storage (GB) | Latest `VolumeBytesUsed` (last 6 hours) | Sum of each shard's latest `VolumeBytesUsed` (last 14 days, so stopped clusters still show a size) |
@@ -111,7 +115,7 @@ cluster ID.
 An info panel (alphabetical): ARN, backup retention, cluster name, created time (UTC), endpoint,
 engine, instance count, parameter group and its status, reader endpoint, region, serverless DCU
 range (when the cluster has a serverless scaling configuration), status, storage used, storage
-type, and type.
+type, type, and op secs ([last start/stop time](#start-and-stop-progress)).
 
 Below it, one row per instance:
 
@@ -133,7 +137,8 @@ instance ID.
 ### Elastic cluster detail
 
 An info panel (alphabetical): ARN, backup retention, cluster name, created time (UTC), endpoint,
-instances per shard, region, shard capacity (vCPUs), shard count, status, and type.
+instances per shard, region, shard capacity (vCPUs), shard count, status, type, and op secs
+([last start/stop time](#start-and-stop-progress)).
 
 Below it, one row per shard: shard ID, status, storage (latest value from the last 14 days),
 and primary CPU %, replica CPU %, and replica lag (latest 5-minute average from the last hour).
@@ -198,9 +203,28 @@ cluster's **current status from AWS** — the screen may be out of date — and 
 | `available` (or `active` for elastic clusters) | Asks "Are you sure you want to stop cluster *name*?" |
 | Anything else (`starting`, `stopping`, `modifying`, …) | Explains why the cluster can't be started or stopped right now |
 
-The question defaults to **No**. After a start or stop, the screen refreshes. AWS can take a few
-seconds to report the new status (press `r` to check again); it shows in yellow while the cluster
-transitions.
+The question defaults to **No**.
+
+### Start and stop progress
+
+After a start or stop, the tool checks **just that cluster** in the background every 10 seconds:
+its status and the status of each of its instances (or shards, for elastic clusters). The rest of
+the screen isn't reloaded, and the keys keep working while it checks. The new statuses show (in
+yellow while transitioning) on the cluster list and on the cluster's detail screen.
+
+The **op secs** column (cluster list) and line (detail screens) shows how long the operation has
+taken, as minutes:seconds (`07:42`; past an hour the minutes keep counting, `75:03`):
+
+- It starts when AWS accepts the start or stop, and counts up in yellow while it runs.
+- It stops when the cluster **and every instance or shard** reach `available`/`active` (start) or
+  `stopped` (stop). A cluster can be `available` while a reader is still starting, so the timer
+  keeps going until that reader is done too. Because of the 10-second check, the time can be up to
+  10 seconds longer than the operation.
+- A notification says when it's done, e.g. "Stopped cluster prod in 07:42 (now stopped)".
+- The time stays until the next start or stop of that cluster (which starts a new timer) or until
+  you quit. It's `—` for clusters not started or stopped in this run.
+
+If a check fails (for example throttling), you're told once and it keeps trying.
 
 ### Unsafe mode
 
@@ -384,10 +408,10 @@ the `rds:` IAM prefix; elastic clusters use `docdb-elastic:`.
 
 | Action | Used for |
 |---|---|
-| `rds:DescribeDBClusters` | Listing clusters, cluster details, cost estimates, the live status check before start/stop, and the live parameter group lookup on `p` |
-| `rds:DescribeDBInstances` | Instances on the detail screen and in cost estimates, and the live status check before a reboot |
+| `rds:DescribeDBClusters` | Listing clusters, cluster details, cost estimates, the live status check before start/stop and the background status checks during it, and the live parameter group lookup on `p` |
+| `rds:DescribeDBInstances` | Instances on the detail screen and in cost estimates, the live status check before a reboot, and instance statuses while a start/stop is in progress |
 | `docdb-elastic:ListClusters` | Listing elastic clusters |
-| `docdb-elastic:GetCluster` | Elastic instance counts and storage on the cluster list, elastic cluster and shard details, cost estimates, and the live status check before start/stop |
+| `docdb-elastic:GetCluster` | Elastic instance counts and storage on the cluster list, elastic cluster and shard details, cost estimates, the live status check before start/stop, and the background status checks during it |
 | `cloudwatch:GetMetricData` | Storage used, instance and shard metrics, and 30-day usage for cost estimates |
 | `rds:DescribeEvents` | Cluster and instance events (`v`) |
 | `rds:StartDBCluster`, `rds:StopDBCluster` | Starting and stopping instance-based clusters |

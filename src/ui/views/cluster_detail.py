@@ -7,6 +7,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, VerticalScroll
+from textual.coordinate import Coordinate
 from textual.widgets import DataTable, Static
 
 from src.aws.cloudwatch import get_instance_metrics, get_volume_bytes_used
@@ -18,6 +19,7 @@ from src.ui.cluster_actions import (
 )
 from src.ui.dialogs import MessageDialog
 from src.ui.events_dialog import EventsDialog
+from src.ui.operations import OP_SECS_LABEL, get_operation, op_secs_text, poll_versions
 from src.ui.parameter_group_dialog import ParameterGroupDialog
 from src.ui.sorting import (
     SortState,
@@ -60,6 +62,7 @@ INSTANCE_COLUMNS = (
     "PG Status", "CPU %", "Connections", "Replica Lag (ms)", "Read IOPS", "Write IOPS",
     "DCU/Util %",
 )
+STATUS_COL = INSTANCE_COLUMNS.index("Status")
 # sorting by role puts the writer first
 ROLE_ORDER = {"Writer": 0, "Reader": 1}
 
@@ -103,6 +106,10 @@ class ClusterDetailView(Container):
         # rows of the instance table, in order
         self._instances: list[dict] = []
         self._instance_rows: list[tuple[dict, list[Any], list[Any]]] = []
+        self._cluster_key = ("instance-based", cluster_id)
+        # info panel rows (without op secs), and the poll result (Operation.version) shown
+        self._info_rows: list[tuple[str, str | Text]] = []
+        self._applied: int | None = None
 
     def compose(self) -> ComposeResult:
         yield Static(id="cluster-info")
@@ -115,6 +122,7 @@ class ClusterDetailView(Container):
         # let the yellow status color show on the highlighted row
         table.cursor_foreground_priority = "renderable"
         self._load_data()
+        self.set_interval(1, self._show_operations)
 
     def _load_data(self) -> None:
         info_panel = self.query_one("#cluster-info", Static)
@@ -157,11 +165,46 @@ class ClusterDetailView(Container):
                     "Serverless DCU",
                     f"min {detail['serverless_min_dcu']:g} / max {detail['serverless_max_dcu']:g}",
                 ))
-            info_panel.update(label_rows(rows))
+            self._info_rows = rows
         except Exception as e:
+            self._info_rows = []
             info_panel.update(f"  Error loading cluster: {e}")
 
         self._load_instances()
+        # what was just loaded is newer than any earlier poll result
+        self._applied = poll_versions(self.app).get(self._cluster_key)
+        self._show_info()
+
+    def _show_info(self) -> None:
+        if self._info_rows:
+            op = get_operation(self.app, {"type": "instance-based", "id": self.cluster_id})
+            self.query_one("#cluster-info", Static).update(
+                label_rows(self._info_rows + [(OP_SECS_LABEL, op_secs_text(op))]))
+
+    def _show_operations(self) -> None:
+        """Once a second: tick op secs, and show each new polled status."""
+        op = get_operation(self.app, {"type": "instance-based", "id": self.cluster_id})
+        if op is None:
+            return
+        if op.status is not None and op.version != self._applied:
+            self._applied = op.version
+            self._info_rows = [
+                (label, status_text(op.status) if label == "Status" else value)
+                for label, value in self._info_rows
+            ]
+            table = self.query_one("#instance-table", DataTable)
+            for row, inst in enumerate(self._instances):
+                status = op.members.get(inst["id"])
+                if status is None or row >= table.row_count:
+                    continue
+                inst["status"] = status
+                for row_inst, cells, keys in self._instance_rows:
+                    if row_inst is inst:
+                        cells[STATUS_COL] = status_text(status)
+                        keys[STATUS_COL] = status
+                table.update_cell_at(Coordinate(row, STATUS_COL), status_text(status),
+                                     update_width=True)
+        self._show_info()
 
     def _load_instances(self) -> None:
         # (instance, cells, sort keys) per instance; _render_instances sorts and shows them
@@ -246,7 +289,7 @@ class ClusterDetailView(Container):
     def action_toggle_state(self, unconfirmed: bool = False) -> None:
         cluster = {"type": "instance-based", "id": self.cluster_id}
         toggle_cluster_state(
-            self.app, self.session, cluster, self._load_data,
+            self.app, self.session, cluster,
             confirm=not skip_confirmation(self.app, unconfirmed),
         )
 

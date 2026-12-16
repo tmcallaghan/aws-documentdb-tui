@@ -13,6 +13,7 @@ from src.aws.docdb import (
     stop_cluster,
 )
 from src.ui.dialogs import ConfirmDialog, MessageDialog
+from src.ui.operations import track_operation
 
 # elastic clusters report "active" where instance-based clusters report "available"
 RUNNING_STATUSES = {"available", "active"}
@@ -43,10 +44,12 @@ def toggle_cluster_state(
     app: App,
     session: boto3.Session,
     cluster: dict[str, Any],
-    on_change: Callable[[], None],
     confirm: bool = True,
 ) -> None:
-    """Check live status, confirm (unless confirm=False), then start or stop the cluster."""
+    """Check live status, confirm (unless confirm=False), then start or stop the cluster.
+
+    Once started or stopped, the cluster is polled in the background until done.
+    """
     name = cluster["id"]
     try:
         status = get_cluster_status(session, cluster)
@@ -76,7 +79,7 @@ def toggle_cluster_state(
         else:
             app.notify(f"{verb} cluster {name} (unsafe mode, no confirmation)",
                        severity="warning")
-        on_change()
+        track_operation(app, session, cluster, action)
 
     if not confirm:
         on_answer(True)

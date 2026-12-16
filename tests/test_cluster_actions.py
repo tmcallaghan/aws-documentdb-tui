@@ -8,7 +8,7 @@ from textual.widgets import Button, Static
 
 from src.app import ClusterDetailScreen, DocDBApp, ElasticClusterDetailScreen
 from src.aws.docdb import get_cluster_status, start_cluster, stop_cluster
-from src.ui import cluster_actions
+from src.ui import cluster_actions, operations
 from src.ui.cluster_actions import cannot_change_message, state_change_for
 from src.ui.dialogs import ConfirmDialog, MessageDialog
 from tests.test_cluster_views import _patch_aws
@@ -91,6 +91,9 @@ class Recorder:
         monkeypatch.setattr(cluster_actions, "get_cluster_status", self._status)
         monkeypatch.setattr(cluster_actions, "start_cluster", self._start)
         monkeypatch.setattr(cluster_actions, "stop_cluster", self._stop)
+        # the background poll after a start/stop sees the same live status
+        monkeypatch.setattr(operations, "get_cluster_state",
+                            lambda s, c: (self.live_status.get(c["id"], "unknown"), {}))
 
     def _status(self, session, cluster):
         self.calls.append(("status", cluster["id"]))

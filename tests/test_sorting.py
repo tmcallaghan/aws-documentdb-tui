@@ -98,16 +98,16 @@ def test_o_picks_a_column_and_cursor_stays_on_the_cluster(monkeypatch):
         await pilot.pause()
         picker = app.screen.query_one(OptionList)
         assert str(picker.get_option_at_index(0).prompt) == "Cluster ID ▲"
-        assert picker.option_count == 9 and picker.highlighted == 0
+        assert picker.option_count == 10 and picker.highlighted == 0
         await pilot.press("escape")
         await pilot.pause()
         assert _column(app, "#cluster-table") == ["alpha", "beta-elastic", "Zeta"]
 
         # Instances ascending: Zeta 1, alpha 3, elastic 2 shards * 2
-        await _pick(app, pilot, 4)
+        await _pick(app, pilot, 5)
         assert _column(app, "#cluster-table") == ["Zeta", "alpha", "beta-elastic"]
         labels = _labels(app, "#cluster-table")
-        assert labels[0] == "Cluster ID" and labels[4] == "Instances ▲"
+        assert labels[0] == "Cluster ID" and labels[5] == "Instances ▲"
         table = app.screen.query_one("#cluster-table", DataTable)
         assert table.cursor_row == 1  # still alpha
 
@@ -124,10 +124,10 @@ def test_picking_the_same_column_or_O_reverses(monkeypatch):
     _patch_aws(monkeypatch)
 
     async def test(app, pilot):
-        await _pick(app, pilot, 4)
-        await _pick(app, pilot, 4)
+        await _pick(app, pilot, 5)
+        await _pick(app, pilot, 5)
         assert _column(app, "#cluster-table") == ["beta-elastic", "alpha", "Zeta"]
-        assert _labels(app, "#cluster-table")[4] == "Instances ▼"
+        assert _labels(app, "#cluster-table")[5] == "Instances ▼"
         await pilot.press("O")
         await pilot.pause()
         assert _column(app, "#cluster-table") == ["Zeta", "alpha", "beta-elastic"]
@@ -140,7 +140,7 @@ def test_missing_storage_stays_last_either_way(monkeypatch):
 
     async def test(app, pilot):
         # Zeta has no storage figure ("—")
-        await _pick(app, pilot, 5)
+        await _pick(app, pilot, 6)
         assert _column(app, "#cluster-table") == ["alpha", "beta-elastic", "Zeta"]
         await pilot.press("O")
         await pilot.pause()
@@ -166,7 +166,7 @@ def test_refresh_keeps_the_sort_and_the_highlighted_cluster(monkeypatch):
     _patch_aws(monkeypatch)
 
     async def test(app, pilot):
-        await _pick(app, pilot, 4)
+        await _pick(app, pilot, 5)
         await pilot.press("down", "down")  # beta-elastic
         await pilot.press("r")
         await pilot.pause()
@@ -185,20 +185,20 @@ def test_cost_sub_columns_sort_and_header_click_sorts_by_total(monkeypatch):
         await pilot.press("o")
         await pilot.pause()
         picker = app.screen.query_one(OptionList)
-        assert picker.option_count == 14
-        assert str(picker.get_option_at_index(13).prompt) == "Est. monthly $: Total"
+        assert picker.option_count == 15
+        assert str(picker.get_option_at_index(14).prompt) == "Est. monthly $: Total"
         await pilot.press("escape")
         await pilot.pause()
 
         # Storage: alpha 45.86, beta 2106.73, Zeta unknown (last)
-        await _pick(app, pilot, 10)
+        await _pick(app, pilot, 11)
         assert _column(app, "#cluster-table") == ["alpha", "beta-elastic", "Zeta"]
         top, bottom = _header_lines(app.screen.query_one("#cluster-table", DataTable))
         assert "▲ Storage" in bottom
 
         # a click on the shared cost column sorts by total: Zeta 405, alpha 1376, beta
         table = app.screen.query_one("#cluster-table", DataTable)
-        x = sum(c.get_render_width(table) for c in list(table.columns.values())[:9]) + 2
+        x = sum(c.get_render_width(table) for c in list(table.columns.values())[:10]) + 2
         await pilot.click("#cluster-table", offset=(x, 1))
         await pilot.pause()
         assert _column(app, "#cluster-table") == ["Zeta", "alpha", "beta-elastic"]
